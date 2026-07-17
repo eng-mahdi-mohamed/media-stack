@@ -1,0 +1,16 @@
+# =============================================================================
+# STANDALONE mode — Caddy owns ports 80/443 directly.
+# One wildcard certificate (*.DOMAIN) issued via Cloudflare DNS-01.
+# Works fully behind NAT/CGNAT: only OUTBOUND connections are needed.
+# =============================================================================
+
+{
+	email {$ACME_EMAIL}
+}
+
+import /etc/caddy/services.caddy
+
+*.{$DOMAIN} {
+	import tls_cf
+	import services
+}

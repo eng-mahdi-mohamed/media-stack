@@ -1,0 +1,11 @@
+# Secrets & host-specific
+.env
+docker-compose.override.yml
+
+# Runtime state (regenerated; back up selectively — see README §Backup)
+config/*
+!config/.gitkeep
+
+# OS noise
+.DS_Store
+Thumbs.db

@@ -1,0 +1,235 @@
+# =============================================================================
+#  Media Stack — Self-hosted *arr ecosystem
+#  Modes    : standalone (Caddy owns 80/443) | upstream (behind external proxy)
+#  Profiles : music, subs, quality, cf-bypass, tailscale, tunnel
+#  Docs     : ./README.md
+# =============================================================================
+
+x-common: &common
+  restart: unless-stopped
+  environment: &common-env
+    PUID: ${PUID:-1000}
+    PGID: ${PGID:-1000}
+    TZ: ${TZ:-Asia/Riyadh}
+
+networks:
+  media:
+    name: media
+
+services:
+  # ---------------------------------------------------------------------------
+  # Reverse Proxy — Caddy (custom build with Cloudflare DNS-01 module)
+  # ---------------------------------------------------------------------------
+  caddy:
+    build: ./caddy
+    container_name: caddy
+    restart: unless-stopped
+    # PROXY_MODE selects the Caddyfile: standalone | upstream
+    command: caddy run --config /etc/caddy/Caddyfile.${PROXY_MODE:-standalone} --adapter caddyfile
+    environment:
+      DOMAIN: ${DOMAIN}
+      ACME_EMAIL: ${ACME_EMAIL}
+      CF_API_TOKEN: ${CF_API_TOKEN}
+      SUB_QBITTORRENT: ${SUB_QBITTORRENT:-qbit}
+      SUB_PROWLARR: ${SUB_PROWLARR:-prowlarr}
+      SUB_SONARR: ${SUB_SONARR:-sonarr}
+      SUB_RADARR: ${SUB_RADARR:-radarr}
+      SUB_LIDARR: ${SUB_LIDARR:-lidarr}
+      SUB_BAZARR: ${SUB_BAZARR:-bazarr}
+      SUB_JELLYFIN: ${SUB_JELLYFIN:-watch}
+      SUB_JELLYSEERR: ${SUB_JELLYSEERR:-requests}
+    ports:
+      - "${CADDY_HTTP_PORT:-80}:80"
+      - "${CADDY_HTTPS_PORT:-443}:443"
+      - "${CADDY_HTTPS_PORT:-443}:443/udp"   # HTTP/3
+    volumes:
+      - ./caddy/Caddyfile.standalone:/etc/caddy/Caddyfile.standalone:ro
+      - ./caddy/Caddyfile.upstream:/etc/caddy/Caddyfile.upstream:ro
+      - ./caddy/services.caddy:/etc/caddy/services.caddy:ro
+      - ./config/caddy/data:/data
+      - ./config/caddy/config:/config
+    networks: [media]
+
+  # ---------------------------------------------------------------------------
+  # VPN Gateway — Gluetun (qBittorrent traffic ONLY passes through this)
+  # ---------------------------------------------------------------------------
+  gluetun:
+    image: qmcgaw/gluetun:latest
+    container_name: gluetun
+    restart: unless-stopped
+    cap_add: [NET_ADMIN]
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      TZ: ${TZ:-Asia/Riyadh}
+      VPN_SERVICE_PROVIDER: ${VPN_SERVICE_PROVIDER}
+      VPN_TYPE: ${VPN_TYPE:-wireguard}
+      WIREGUARD_PRIVATE_KEY: ${WIREGUARD_PRIVATE_KEY:-}
+      WIREGUARD_ADDRESSES: ${WIREGUARD_ADDRESSES:-}
+      OPENVPN_USER: ${OPENVPN_USER:-}
+      OPENVPN_PASSWORD: ${OPENVPN_PASSWORD:-}
+      SERVER_COUNTRIES: ${VPN_SERVER_COUNTRIES:-}
+      # Port forwarding through the VPN tunnel (ProtonVPN / PIA ...):
+      VPN_PORT_FORWARDING: ${VPN_PORT_FORWARDING:-off}
+      # Auto-push the forwarded port into qBittorrent (shared netns => localhost):
+      VPN_PORT_FORWARDING_UP_COMMAND: /bin/sh -c 'wget -qO- --post-data "json={\"listen_port\":{{PORTS}}}" http://127.0.0.1:8080/api/v2/app/setPreferences 2>&1 || true'
+      # Allow Caddy (docker network) to reach the qBittorrent WebUI inside this netns:
+      FIREWALL_INPUT_PORTS: "8080"
+    volumes:
+      - ./config/gluetun:/gluetun
+    networks: [media]
+
+  qbittorrent:
+    image: lscr.io/linuxserver/qbittorrent:latest
+    container_name: qbittorrent
+    <<: *common
+    environment:
+      <<: *common-env
+      WEBUI_PORT: "8080"
+    network_mode: "service:gluetun"      # kill-switch by design
+    depends_on:
+      gluetun:
+        condition: service_healthy
+    volumes:
+      - ./config/qbittorrent:/config
+      - ${DATA_ROOT:-/data}/torrents:/data/torrents
+
+  # ---------------------------------------------------------------------------
+  # Indexer Manager
+  # ---------------------------------------------------------------------------
+  prowlarr:
+    image: lscr.io/linuxserver/prowlarr:latest
+    container_name: prowlarr
+    <<: *common
+    volumes:
+      - ./config/prowlarr:/config
+    networks: [media]
+
+  # ---------------------------------------------------------------------------
+  # Core *arr apps  (single /data mount => hardlinks work)
+  # ---------------------------------------------------------------------------
+  sonarr:
+    image: lscr.io/linuxserver/sonarr:latest
+    container_name: sonarr
+    <<: *common
+    volumes:
+      - ./config/sonarr:/config
+      - ${DATA_ROOT:-/data}:/data
+    networks: [media]
+
+  radarr:
+    image: lscr.io/linuxserver/radarr:latest
+    container_name: radarr
+    <<: *common
+    volumes:
+      - ./config/radarr:/config
+      - ${DATA_ROOT:-/data}:/data
+    networks: [media]
+
+  # ---------------------------------------------------------------------------
+  # Media Server + Requests
+  # ---------------------------------------------------------------------------
+  jellyfin:
+    image: lscr.io/linuxserver/jellyfin:latest
+    container_name: jellyfin
+    <<: *common
+    environment:
+      <<: *common-env
+      JELLYFIN_PublishedServerUrl: https://${SUB_JELLYFIN:-watch}.${DOMAIN}
+    volumes:
+      - ./config/jellyfin:/config
+      - ${DATA_ROOT:-/data}/media:/data/media:ro   # least privilege: read-only
+    networks: [media]
+    # GPU transcoding: see docker-compose.override.example.yml
+
+  jellyseerr:
+    image: fallenbagel/jellyseerr:latest
+    container_name: jellyseerr
+    <<: *common
+    environment:
+      TZ: ${TZ:-Asia/Riyadh}
+    volumes:
+      - ./config/jellyseerr:/app/config
+    networks: [media]
+
+  # ===========================================================================
+  # OPTIONAL PROFILES  — enable via COMPOSE_PROFILES in .env
+  # ===========================================================================
+
+  # --- profile: music --------------------------------------------------------
+  lidarr:
+    image: lscr.io/linuxserver/lidarr:latest
+    container_name: lidarr
+    profiles: [music]
+    <<: *common
+    volumes:
+      - ./config/lidarr:/config
+      - ${DATA_ROOT:-/data}:/data
+    networks: [media]
+
+  # --- profile: subs ---------------------------------------------------------
+  bazarr:
+    image: lscr.io/linuxserver/bazarr:latest
+    container_name: bazarr
+    profiles: [subs]
+    <<: *common
+    volumes:
+      - ./config/bazarr:/config
+      - ${DATA_ROOT:-/data}/media:/data/media
+    networks: [media]
+
+  # --- profile: quality  (TRaSH custom formats as code) ----------------------
+  recyclarr:
+    image: ghcr.io/recyclarr/recyclarr:latest
+    container_name: recyclarr
+    profiles: [quality]
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment:
+      TZ: ${TZ:-Asia/Riyadh}
+      SONARR_API_KEY: ${SONARR_API_KEY:-}
+      RADARR_API_KEY: ${RADARR_API_KEY:-}
+    volumes:
+      - ./recyclarr:/config
+    networks: [media]
+
+  # --- profile: cf-bypass  (indexers protected by Cloudflare challenges) -----
+  flaresolverr:
+    image: ghcr.io/flaresolverr/flaresolverr:latest
+    container_name: flaresolverr
+    profiles: [cf-bypass]
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Asia/Riyadh}
+    networks: [media]
+
+  # --- profile: tailscale  (private remote access, zero open ports) ----------
+  # Sidecar sharing Caddy's network namespace: the Tailscale node IS the proxy.
+  # From your tailnet, this node's IP:443 == Caddy. See README §Tailscale.
+  tailscale:
+    image: tailscale/tailscale:latest
+    container_name: ts-media
+    profiles: [tailscale]
+    restart: unless-stopped
+    network_mode: "service:caddy"
+    cap_add: [NET_ADMIN]
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY}
+      TS_HOSTNAME: ${TS_HOSTNAME:-media}
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "true"
+    volumes:
+      - ./config/tailscale:/var/lib/tailscale
+
+  # --- profile: tunnel  (Cloudflare Tunnel: selective PUBLIC exposure) --------
+  # For exposing Jellyseerr (requests) publicly WITHOUT opening ports.
+  # Configure hostnames in the Zero Trust dashboard. See README §Tunnel.
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: cloudflared
+    profiles: [tunnel]
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN}
+    networks: [media]

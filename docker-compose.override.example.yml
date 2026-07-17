@@ -1,0 +1,18 @@
+# =============================================================================
+# docker-compose.override.example.yml
+# Optional host-specific tweaks. Copy to docker-compose.override.yml
+# (auto-loaded by compose, and git-ignored).
+# =============================================================================
+
+services:
+  # --- Hardware transcoding for Jellyfin (Intel QSV / VAAPI) -----------------
+  # Requires /dev/dri on the host (native Linux; limited on WSL2).
+  # Then in Jellyfin: Dashboard → Playback → Transcoding → QSV/VAAPI.
+  jellyfin:
+    devices:
+      - /dev/dri:/dev/dri
+
+  # --- Example: pin qBittorrent WebUI to LAN too (bypassing Caddy) -----------
+  # gluetun:
+  #   ports:
+  #     - "8080:8080"

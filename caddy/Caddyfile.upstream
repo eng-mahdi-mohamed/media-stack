@@ -1,0 +1,22 @@
+# =============================================================================
+# UPSTREAM mode — Caddy runs on plain HTTP behind an EXTERNAL reverse proxy
+# (nginx / another Caddy / anything) that terminates TLS itself.
+#
+# Set in .env:   PROXY_MODE=upstream   CADDY_HTTP_PORT=<internal port, e.g. 8080>
+# External proxy forwards:  *.DOMAIN  ->  http://<this-host>:CADDY_HTTP_PORT
+# A ready nginx snippet is provided in docs/nginx-upstream.conf
+# =============================================================================
+
+{
+	auto_https off
+	servers {
+		# Trust X-Forwarded-* headers from the external proxy (private ranges)
+		trusted_proxies static private_ranges
+	}
+}
+
+import /etc/caddy/services.caddy
+
+http://*.{$DOMAIN} {
+	import services
+}
