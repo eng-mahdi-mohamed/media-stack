@@ -38,6 +38,7 @@ services:
       SUB_BAZARR: ${SUB_BAZARR:-bazarr}
       SUB_JELLYFIN: ${SUB_JELLYFIN:-watch}
       SUB_JELLYSEERR: ${SUB_JELLYSEERR:-requests}
+      QBITTORRENT_UPSTREAM: ${QBITTORRENT_UPSTREAM:-gluetun}
     ports:
       - "${CADDY_HTTP_PORT:-80}:80"
       - "${CADDY_HTTPS_PORT:-443}:443"
@@ -46,6 +47,7 @@ services:
       - ./caddy/Caddyfile.standalone:/etc/caddy/Caddyfile.standalone:ro
       - ./caddy/Caddyfile.upstream:/etc/caddy/Caddyfile.upstream:ro
       - ./caddy/services.caddy:/etc/caddy/services.caddy:ro
+      - ./caddy/www:/srv/www:ro
       - ./config/caddy/data:/data
       - ./config/caddy/config:/config
     networks: [media]

@@ -13,13 +13,20 @@
 (services) {
 	encode zstd gzip
 
-	# --- qBittorrent (reached via gluetun's shared network namespace) --------
+	# --- qBittorrent (reached via its VPN sidecar's shared network namespace) -
+	# Default sidecar is gluetun. QBITTORRENT_UPSTREAM lets you point this at an
+	# alternative sidecar (e.g. qbt-tailscale) — see docker-compose.override.example.yml
+	#
+	# Don't rewrite the Host header here: qBittorrent's CSRF/Referer check
+	# validates Referer's origin against Host, and a browser's Referer is
+	# always the external domain — rewriting Host to the upstream address
+	# would make the two mismatch and qBittorrent would 401 every static
+	# asset (css/js/images) on the login page. Passing the real Host through
+	# works because qBittorrent's own Host-header allowlist (Settings →
+	# WebUI → "Server domains") is wildcarded to `*` by default.
 	@qbittorrent host {$SUB_QBITTORRENT}.{$DOMAIN}
 	handle @qbittorrent {
-		reverse_proxy gluetun:8080 {
-			# qBittorrent validates the Host header; present the upstream host
-			header_up Host {upstream_hostport}
-		}
+		reverse_proxy {$QBITTORRENT_UPSTREAM}:8080
 	}
 
 	# --- Indexer manager ------------------------------------------------------
@@ -65,4 +72,11 @@
 	handle {
 		respond "Unknown service" 404
 	}
+}
+
+# --- Landing page at the bare domain (not covered by the *.DOMAIN wildcard) --
+(landing) {
+	root * /srv/www
+	templates
+	file_server
 }

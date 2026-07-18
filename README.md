@@ -30,6 +30,7 @@
 - [Tailscale — Private Access From Anywhere](#tailscale--private-access-from-anywhere-zero-open-ports)
 - [Cloudflare Tunnel — Selective Public Exposure](#cloudflare-tunnel--selective-public-exposure)
 - [Post-install Checklist](#post-install-checklist)
+- [Automation](#automation)
 - [Day-to-Day Commands](#day-to-day-commands)
 - [Troubleshooting](#troubleshooting)
 - [Backup](#backup)
@@ -167,7 +168,7 @@ COMPOSE_PROFILES=music,subs,quality,tailscale
 |---|---|---|
 | `music` | Lidarr | Music management (MusicBrainz) |
 | `subs` | Bazarr | Automatic subtitle fetching and syncing |
-| `quality` | Recyclarr | Syncs TRaSH quality standards as config-as-code (requires `SONARR_API_KEY`/`RADARR_API_KEY` in `.env`) |
+| `quality` | Recyclarr | Syncs TRaSH quality standards as config-as-code (requires `SONARR_API_KEY`/`RADARR_API_KEY` in `.env`); ships both a general `WEB-1080p` profile and an `[Anime] Remux-1080p` one — assign whichever fits each series |
 | `cf-bypass` | FlareSolverr | Solves Cloudflare challenges for some indexers (added in Prowlarr → Settings → Indexers) |
 | `tailscale` | Tailscale sidecar | Private access from outside your home — below |
 | `tunnel` | cloudflared | Selective public exposure — below |
@@ -210,7 +211,7 @@ COMPOSE_PROFILES=music,subs,quality,tailscale
 
 ## Post-install Checklist
 
-Order matters — from the bottom (downloading) up to the top (viewing):
+Prefer automation? Skip straight to [Automation](#automation) — `scripts/link-services.sh` does everything below for you. Otherwise, order matters — from the bottom (downloading) up to the top (viewing):
 
 1. **qBittorrent** (`qbit.media...`): the temporary password is in `docker compose logs qbittorrent`. Change it, then Settings → Downloads → Default Save Path: `/data/torrents`. Create categories: `movies` → `/data/torrents/movies`, `tv` → `/data/torrents/tv`.
 2. **Prowlarr**: add your indexers, then Settings → Apps → add Sonarr (`http://sonarr:8989` + API key from Sonarr's settings) and Radarr (`http://radarr:7878`) — it will sync indexers to both automatically.
@@ -219,6 +220,36 @@ Order matters — from the bottom (downloading) up to the top (viewing):
 5. **Bazarr** (if enabled): connect it to Sonarr/Radarr and add subtitle providers (OpenSubtitles...).
 6. **Jellyfin** (`watch.media...`): the initial wizard → add libraries from `/data/media/movies` and `/data/media/tv`.
 7. **Jellyseerr** (`requests.media...`): connect it to Jellyfin, then to Sonarr/Radarr (using container names and API keys) — the loop is complete: request → search → download → import → view.
+
+---
+
+## Automation
+
+`scripts/link-services.sh` wires every app together via their REST APIs, so you don't have to click through each one by hand. Run it once after `docker compose up -d` (needs [`jq`](https://jqlang.org/)); safe to re-run any time — every step checks before it creates anything.
+
+| Tier | Apps | Why |
+|---|---|---|
+| High-confidence | Prowlarr, Sonarr, Radarr, qBittorrent, Jellyfin, Jellyseerr | Stable, versioned REST APIs — verified end-to-end against live instances |
+| Best-effort | Bazarr | Its settings API silently no-ops on some payload shapes across versions — if a step fails, finish it manually in that app's UI; everything else still runs |
+
+What it does:
+
+- Extracts Sonarr/Radarr/Prowlarr's API keys straight from `config.xml` (auto-generated on first boot) and writes `SONARR_API_KEY`/`RADARR_API_KEY` into `.env` — which Recyclarr then picks up automatically.
+- Replaces qBittorrent's one-time random password (from `docker compose logs qbittorrent`) with `QBITTORRENT_USER`/`QBITTORRENT_PASSWORD` from `.env`.
+- Prowlarr: adds Sonarr and Radarr as Applications, and adds whichever indexers you list in `PROWLARR_INDEXERS` (comma-separated, exact names from Settings → Indexers → Add Indexer — empty by default, since this template doesn't presume which trackers you want). Any name listed in `PROWLARR_INDEXERS_FLARESOLVERR` routes through FlareSolverr automatically if the `cf-bypass` profile is enabled. Public trackers rotate mirrors, so each indexer tries every known URL until one resolves.
+- Sonarr/Radarr: adds qBittorrent as the download client, sets root folders, enables hardlinks + rename. Also corrects qBittorrent's default save path and per-category paths (its factory default is `/downloads`, which doesn't exist in any of these containers and otherwise trips Sonarr/Radarr's `RemotePathMappingCheck` health warning). Enables the "Kodi (XBMC) / Emby" metadata exporter and queues a one-time library refresh, so every title gets a `.nfo` file carrying Sonarr/Radarr's own provider ID — Jellyfin reads that ID instead of re-guessing by title/year, which prevents mismatches between same-named titles (e.g. a legacy series vs. a same-named remake).
+- Bazarr: connects it to Sonarr/Radarr and enables whichever providers you list in `BAZARR_SUBTITLE_PROVIDERS` (if the `subs` profile is enabled) — e.g. `subf2m` needs no account and has strong Arabic coverage. Also creates a Language Profile from `BAZARR_SUBTITLE_LANGUAGES` (comma-separated, priority order — e.g. `ar,en` tries Arabic first, falls back to English) and sets it as the default for Series and Movies. Bazarr's Language Profiles have no create/update endpoint in its API (confirmed via `OPTIONS` — only `GET` is allowed), so this is written directly to `bazarr.db`, the same file Bazarr itself reads, while the container is briefly stopped. Optional, opt-in (`BAZARR_BACKFILL_EXISTING=true`, default off): also assigns that profile to any series/movies added *before* it existed, via Bazarr's own `POST /api/series`/`/api/movies` (the same calls its "mass edit" UI button makes) — fully best-effort, any failure here just warns and the rest of the script still runs.
+- Jellyfin: completes the setup wizard (`JELLYFIN_ADMIN_USER`/`JELLYFIN_ADMIN_PASSWORD` from `.env`), creates the Movies/TV libraries, and enables real-time monitoring on both. It also registers Sonarr/Radarr as Jellyfin "Connect" notifications, so every import calls Jellyfin's API directly instead of relying only on filesystem change events — real-time monitoring is inotify-based and some filesystems (e.g. WSL2's `/mnt/*` drvfs mounts) don't reliably emit those events, so this notification path is the one that actually guarantees new imports show up without a manual scan.
+- Jellyseerr: attempts to connect it to Jellyfin and Sonarr/Radarr, enables the discovered Jellyfin libraries for scanning, and marks its setup wizard complete. `JELLYSEERR_AUTO_APPROVE` (`false` by default) controls whether requests from users added afterwards need your manual approval or go straight to download — it only affects new users, not ones already added. `JELLYSEERR_AUTO_SEARCH` (`true` by default) controls what happens once a request *is* approved: `true` searches for and downloads it immediately (Jellyseerr's stock behavior); `false` just adds it to Sonarr/Radarr and leaves it for the next scheduled search instead. Note this only affects *when* it searches — Jellyseerr always adds approved requests as monitored (hardcoded in its own logic; no setting changes that part).
+- Popular/trending import lists (opt-in, empty by default): `RADARR_IMPORT_LIST_TMDB_TYPE` (`popular`/`top`/`upcoming`/`theaters` — a live, algorithmic TMDB category, no signup needed) and `SONARR_IMPORT_LIST_IMDB_ID` (an IMDb list ID you provide — a static, user-curated snapshot, since TMDB has no TV equivalent and IMDb has no dynamic "popular" category importable this way) auto-populate the library. `IMPORT_LIST_MONITORED` controls whether added items just get cataloged (default) or are monitored and searched for immediately. **Known limitation**: Sonarr's IMDb importer scrapes IMDb's HTML (no public list API exists) and can fail with `unexpected StatusCode [Accepted]` if IMDb rate-limits/challenges the request — this is upstream and unrelated to which list ID you use. If it happens, retry later, or use a Trakt Popular List instead (requires your own Trakt API app; not wired up by this script).
+
+Fill in the `[AUTOMATION]` section of `.env` first (qBittorrent and Jellyfin admin credentials), then:
+
+```bash
+./scripts/link-services.sh
+```
+
+Anything the script prints as `[!!]` needs a quick manual touch-up in that app's UI — everything else has already been wired up.
 
 ---
 
@@ -242,11 +273,12 @@ docker compose pull && docker compose up -d                  # update images
 | Certificate issuance fails | Wrong/under-scoped Cloudflare token | Check `docker compose logs caddy`, need `Zone.DNS.Edit` |
 | Name doesn't resolve internally | DNS record is proxied (orange cloud) | Switch it to **DNS only** |
 | Some routers block resolution to a private IP | DNS rebinding protection | Whitelist your domain on the router, or use local DNS (AdGuard/Pi-hole) |
-| qBittorrent WebUI rejects requests (401/Unauthorized) | Host header validation | Already handled in the Caddyfile; if you changed the setup, disable `Enable Host header validation` in qBittorrent |
+| qBittorrent WebUI's login page loads unstyled, static assets 401 | CSRF/Referer check conflicts with a rewritten Host header | Already handled in `services.caddy` (Host passes through unmodified — qBittorrent's Host allowlist is `*` by default, so no rewrite is needed) |
 | Import copies instead of hardlinking | Different filesystems or separate mounts | `./scripts/setup.sh` detects this; unify the path per [Storage](#storage--read-this-before-anything-else-hardlinks) |
 | Downloads completely stalled | Gluetun unhealthy | `docker compose logs gluetun` — usually wrong VPN credentials |
 | Poor seeding speed | Not connectable | Enable `VPN_PORT_FORWARDING=on` (with a provider that supports it) |
 | A profile service returns 502 | The profile isn't enabled | Add it to `COMPOSE_PROFILES` |
+| Sonarr/Radarr imported a file but it's not in Jellyfin | Real-time monitoring is inotify-based and doesn't fire reliably on every filesystem (confirmed broken on WSL2 `/mnt/*` drvfs mounts) | `link-services.sh` also registers Sonarr/Radarr as Jellyfin notifications (Settings → Connect), which update the library directly on import regardless of the filesystem — this is what actually fixes it. If it's still missing, trigger a manual library scan (Dashboard → Scheduled Tasks → Scan Media Library); if the season still doesn't show up (provider metadata for it may not be cached yet), re-run the scan once more or force a metadata refresh on the series |
 
 ---
 
@@ -277,6 +309,7 @@ media-stack/
 │   └── services.caddy                  # routing — single source of truth
 ├── recyclarr/recyclarr.yml             # TRaSH quality as code
 ├── scripts/setup.sh                    # preparation and sanity checks
+├── scripts/link-services.sh            # wires every app together via their APIs
 ├── docs/nginx-upstream.conf            # ready-made nginx snippet
 └── config/                             # runtime state (git-ignored)
 ```

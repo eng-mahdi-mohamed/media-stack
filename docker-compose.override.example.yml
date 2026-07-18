@@ -16,3 +16,34 @@ services:
   # gluetun:
   #   ports:
   #     - "8080:8080"
+
+  # --- Alternative qBittorrent egress: your own Tailscale exit node ----------
+  # If you don't have a commercial VPN (or your provider blocks P2P on its
+  # free tier — e.g. ProtonVPN Free), and you already have a server on your
+  # tailnet advertising as an exit node (`tailscale up --advertise-exit-node`,
+  # approved in https://login.tailscale.com/admin/machines), you can route
+  # qBittorrent's traffic through it instead of Gluetun. Requires TS_AUTHKEY
+  # (reusable) and TS_EXIT_NODE_IP (your exit node's tailnet IP) in `.env`.
+  #
+  # gluetun:
+  #   profiles: ["unused"]   # disable Gluetun entirely
+  #
+  # qbt-tailscale:
+  #   image: tailscale/tailscale:latest
+  #   container_name: qbt-tailscale
+  #   restart: unless-stopped
+  #   cap_add: [NET_ADMIN]
+  #   devices:
+  #     - /dev/net/tun:/dev/net/tun
+  #   environment:
+  #     TS_AUTHKEY: ${TS_AUTHKEY}
+  #     TS_HOSTNAME: qbt-egress
+  #     TS_STATE_DIR: /var/lib/tailscale
+  #     TS_EXTRA_ARGS: --exit-node=${TS_EXIT_NODE_IP} --exit-node-allow-lan-access=false
+  #   volumes:
+  #     - ./config/qbt-tailscale:/var/lib/tailscale
+  #   networks: [media]
+  #
+  # qbittorrent:
+  #   network_mode: "service:qbt-tailscale"
+  #   depends_on: !override {}

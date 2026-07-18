@@ -14,3 +14,8 @@ import /etc/caddy/services.caddy
 	import tls_cf
 	import services
 }
+
+{$DOMAIN} {
+	import tls_cf
+	import landing
+}

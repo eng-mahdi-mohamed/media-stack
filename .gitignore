@@ -6,6 +6,11 @@ docker-compose.override.yml
 config/*
 !config/.gitkeep
 
+# Recyclarr writes its own runtime cache/state/logs directly into this
+# folder alongside our hand-authored recyclarr.yml
+recyclarr/*
+!recyclarr/recyclarr.yml
+
 # OS noise
 .DS_Store
 Thumbs.db

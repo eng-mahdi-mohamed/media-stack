@@ -30,6 +30,7 @@
 - Tailscale — الوصول الخاص من أي مكان
 - Cloudflare Tunnel — الكشف العام الانتقائي
 - قائمة ما بعد التشغيل
+- الأتمتة
 - أوامر التشغيل اليومية
 - استكشاف الأخطاء
 - النسخ الاحتياطي
@@ -167,7 +168,7 @@ COMPOSE_PROFILES=music,subs,quality,tailscale
 |---|---|---|
 | `music` | Lidarr | إدارة الموسيقى (MusicBrainz) |
 | `subs` | Bazarr | جلب الترجمات آليًا ومزامنتها |
-| `quality` | Recyclarr | مزامنة معايير جودة TRaSH كـ config-as-code (يتطلب `SONARR_API_KEY`/`RADARR_API_KEY` في `.env`) |
+| `quality` | Recyclarr | مزامنة معايير جودة TRaSH كـ config-as-code (يتطلب `SONARR_API_KEY`/`RADARR_API_KEY` في `.env`)؛ يوفّر بروفايل عام `WEB-1080p` وبروفايل مخصص للأنمي `[Anime] Remux-1080p` — اختر المناسب لكل مسلسل |
 | `cf-bypass` | FlareSolverr | حل تحديات Cloudflare لبعض الفهارس (يُضاف في Prowlarr → Settings → Indexers) |
 | `tailscale` | Tailscale sidecar | وصول خاص من خارج البيت — أدناه |
 | `tunnel` | cloudflared | كشف عام انتقائي — أدناه |
@@ -210,7 +211,7 @@ COMPOSE_PROFILES=music,subs,quality,tailscale
 
 ## قائمة ما بعد التشغيل (Post-install Checklist)
 
-الترتيب مهم — من الأسفل (التحميل) إلى الأعلى (العرض):
+تفضّل الأتمتة؟ انتقل مباشرة إلى [الأتمتة](#الأتمتة) — سكريبت `scripts/link-services.sh` ينفّذ كل ما يلي نيابة عنك. غير ذلك، الترتيب مهم — من الأسفل (التحميل) إلى الأعلى (العرض):
 
 1. **qBittorrent** (`qbit.media...`): كلمة المرور المؤقتة في `docker compose logs qbittorrent`. غيّرها، ثم Settings → Downloads → Default Save Path: `/data/torrents`. أنشئ Categories: `movies` → `/data/torrents/movies`، `tv` → `/data/torrents/tv`.
 2. **Prowlarr**: أضف فهارسك، ثم Settings → Apps → أضف Sonarr (`http://sonarr:8989` + API Key من إعدادات Sonarr) وRadarr (`http://radarr:7878`) — سيزامن الفهارس إليهما آليًا.
@@ -219,6 +220,36 @@ COMPOSE_PROFILES=music,subs,quality,tailscale
 5. **Bazarr** (إن فعّلته): اربطه بـ Sonarr/Radarr وأضف مزودي الترجمة (OpenSubtitles...).
 6. **Jellyfin** (`watch.media...`): المعالج الأولي → أضف مكتبات من `/data/media/movies` و`/data/media/tv`.
 7. **Jellyseerr** (`requests.media...`): اربطه بـ Jellyfin ثم بـ Sonarr/Radarr (بأسماء الحاويات والـ API Keys) — اكتملت الدورة: طلب → بحث → تحميل → استيراد → عرض.
+
+---
+
+## الأتمتة
+
+سكريبت `scripts/link-services.sh` يربط كل التطبيقات ببعضها عبر REST APIs الخاصة بها، فلا تحتاج للنقر في كل واحد يدويًا. شغّله مرة واحدة بعد `docker compose up -d` (يحتاج [`jq`](https://jqlang.org/))؛ آمن لإعادة التشغيل في أي وقت — كل خطوة تتحقق قبل أن تنشئ أي شيء.
+
+| المستوى | التطبيقات | السبب |
+|---|---|---|
+| ثقة عالية | Prowlarr, Sonarr, Radarr, qBittorrent, Jellyfin, Jellyseerr | REST APIs مستقرة وموثّقة بإصدارات — تم التحقق منها فعليًا مع نسخ حقيقية تعمل |
+| بأفضل جهد | Bazarr | الـ API الخاص بإعداداته لا يستجيب فعليًا مع بعض صيغ الطلبات عبر الإصدارات — إن فشلت خطوة، أكملها يدويًا من واجهة ذلك التطبيق؛ الباقي يستمر بالعمل |
+
+ما الذي يفعله:
+
+- يستخرج مفاتيح API الخاصة بـ Sonarr/Radarr/Prowlarr مباشرة من `config.xml` (يُنشأ آليًا عند أول تشغيل) ويكتب `SONARR_API_KEY`/`RADARR_API_KEY` في `.env` — والتي يلتقطها Recyclarr تلقائيًا بعدها.
+- يستبدل كلمة مرور qBittorrent العشوائية المؤقتة (من `docker compose logs qbittorrent`) بـ `QBITTORRENT_USER`/`QBITTORRENT_PASSWORD` من `.env`.
+- Prowlarr: يضيف Sonarr وRadarr كـ Applications، ويضيف أي فهارس تحددها في `PROWLARR_INDEXERS` (مفصولة بفواصل، بالأسماء الحرفية من Settings → Indexers → Add Indexer — فارغة افتراضيًا، لأن هذا القالب لا يفترض أي فهارس تريدها). أي اسم مذكور في `PROWLARR_INDEXERS_FLARESOLVERR` يُوجَّه عبر FlareSolverr تلقائيًا إن كان profile الـ `cf-bypass` مفعّلاً. الفهارس العامة تُبدّل مراياها، فكل فهرس يجرّب كل الروابط المعروفة له حتى ينجح أحدها.
+- Sonarr/Radarr: يضيف qBittorrent كـ download client، ويضبط Root Folders، ويفعّل Hardlinks + Rename. كما يصحّح مسار الحفظ الافتراضي لـ qBittorrent ومسارات كل تصنيف (category) — لأن المسار الافتراضي من المصنع `/downloads` غير موجود في أي من الحاويات، وإلا سيظهر تحذير الصحة `RemotePathMappingCheck` في Sonarr/Radarr. يفعّل أيضًا مُصدِّر البيانات الوصفية "Kodi (XBMC) / Emby" ويطلب تحديثًا شاملاً لمرة واحدة للمكتبة، بحيث يحصل كل عمل على ملف `.nfo` يحمل معرّف Sonarr/Radarr الخاص به — فيعتمد Jellyfin على هذا المعرّف بدل إعادة التخمين بالاسم/السنة، مما يمنع الالتباس بين أعمال تتشارك نفس الاسم (كنسخة قديمة ونسخة أحدث بنفس العنوان).
+- Bazarr: يربطه بـ Sonarr/Radarr ويفعّل أي مزوّدين تحددهم في `BAZARR_SUBTITLE_PROVIDERS` (إن كان profile الـ `subs` مفعّلاً) — مثلاً `subf2m` لا يحتاج حسابًا وتغطيته للعربية قوية. كذلك ينشئ Language Profile من `BAZARR_SUBTITLE_LANGUAGES` (لغات مفصولة بفواصل بترتيب الأولوية — مثلاً `ar,en` يجرب العربية أولاً ثم الإنجليزية كبديل) ويجعله الافتراضي للمسلسلات والأفلام. بما إن Language Profiles في Bazarr ليس لها أي endpoint لإنشاء/تعديل في الـ API (تأكدت عبر `OPTIONS` — فقط `GET` مسموح)، يُكتب مباشرة على `bazarr.db` (نفس الملف الذي يقرأه Bazarr) أثناء إيقاف الحاوية لحظياً. اختياري تماماً (`BAZARR_BACKFILL_EXISTING=true`، معطّل افتراضياً): يربط نفس البروفايل بأي مسلسلات/أفلام أُضيفت *قبل* إنشائه، عبر `POST /api/series`/`/api/movies` الرسمي في Bazarr نفسه (نفس ما يستخدمه زر "mass edit" في واجهته) — بأفضل جهد بالكامل: أي فشل هنا يُسجَّل تحذيراً فقط وباقي السكربت يكمل عمله.
+- Jellyfin: يكمل معالج الإعداد الأولي (`JELLYFIN_ADMIN_USER`/`JELLYFIN_ADMIN_PASSWORD` من `.env`)، وينشئ مكتبتي Movies/TV، ويفعّل المراقبة اللحظية (real-time monitoring) على كلتيهما. كما يسجّل Sonarr/Radarr كإشعارات Jellyfin ("Connect")، بحيث يستدعي كل استيراد واجهة Jellyfin مباشرة بدل الاعتماد فقط على أحداث نظام الملفات — المراقبة اللحظية تعتمد على inotify، وبعض أنظمة الملفات (مثل mounts من نوع drvfs في WSL2 تحت `/mnt/*`) لا تُصدر هذه الأحداث بشكل موثوق، فمسار الإشعارات هذا هو ما يضمن فعليًا ظهور الملفات الجديدة دون فحص يدوي.
+- Jellyseerr: يحاول ربطه بـ Jellyfin وSonarr/Radarr، ويفعّل مكتبات Jellyfin المكتشفة للفحص، ويعلّم معالج الإعداد كمكتمل. `JELLYSEERR_AUTO_APPROVE` (`false` افتراضيًا) يتحكم هل طلبات المستخدمين المضافين لاحقًا تحتاج موافقتك اليدوية أو تذهب مباشرة للتحميل — يؤثر فقط على المستخدمين الجدد، لا يغيّر صلاحيات من أُضيف مسبقًا. `JELLYSEERR_AUTO_SEARCH` (`true` افتراضيًا) يتحكم بما يحدث بعد *الموافقة* على الطلب: `true` يبحث ويحمّل فورًا (سلوك Jellyseerr الافتراضي)؛ `false` يضيفه لـ Sonarr/Radarr فقط ويتركه لفحصه المجدول التالي. لاحظ أن هذا يتحكم فقط بـ*توقيت* البحث — Jellyseerr يضيف كل طلب مُوافَق عليه كمُراقَب (monitored) دائمًا، هذا ثابت في كوده ولا يوجد إعداد يغيّره.
+- قوائم شائعة/رائجة (اختيارية، فارغة افتراضيًا): `RADARR_IMPORT_LIST_TMDB_TYPE` (`popular`/`top`/`upcoming`/`theaters` — فئة TMDB حية وخوارزمية، بدون أي تسجيل) و`SONARR_IMPORT_LIST_IMDB_ID` (ID قائمة IMDb تحدده أنت — لقطة ثابتة منسّقة يدويًا، لأن TMDB ما عندها مكافئ للمسلسلات وIMDb ما عندها فئة "شائع" ديناميكية قابلة للاستيراد بهذي الطريقة) تملأ المكتبة تلقائيًا. `IMPORT_LIST_MONITORED` يتحكم إن كانت العناصر المُضافة تُدرج فقط (افتراضي) أو تُراقب ويُبحث عنها فورًا. **قيد معروف**: مستورد IMDb في Sonarr يعتمد على استخراج HTML من IMDb (لا توجد API عامة لقوائم IMDb) وقد يفشل برسالة `unexpected StatusCode [Accepted]` إن قيّدت/تحدّت IMDb الطلب — هذا خارجي وغير مرتبط بأي قائمة تختارها. إن صار، أعد المحاولة لاحقًا، أو استخدم Trakt Popular List بدلاً منها (يتطلب Trakt API app خاص بك؛ غير مربوط بهذا السكريبت).
+
+املأ قسم `[AUTOMATION]` في `.env` أولاً (بيانات مدير qBittorrent وJellyfin)، ثم:
+
+```bash
+./scripts/link-services.sh
+```
+
+أي سطر يظهر بعلامة `[!!]` يحتاج لمسة يدوية سريعة من واجهة ذلك التطبيق — كل ما عداه أصبح مربوطًا فعليًا.
 
 ---
 
@@ -242,11 +273,12 @@ docker compose pull && docker compose up -d                  # تحديث الص
 | فشل إصدار الشهادة | توكن Cloudflare خاطئ/ناقص الصلاحية | تحقق من `docker compose logs caddy`، الصلاحية `Zone.DNS.Edit` |
 | الاسم لا يُحلّ داخليًا | سجل DNS برتقالي (proxied) | حوّله لـ **DNS only** |
 | بعض الراوترات تحجب الحل لـ IP خاص | حماية DNS Rebinding | استثنِ نطاقك في الراوتر، أو استخدم DNS محلي (AdGuard/Pi-hole) |
-| qBittorrent WebUI يرفض (401/Unauthorized) | Host header validation | معالج أصلًا في Caddyfile؛ إن غيّرت الإعداد عطّل `Enable Host header validation` في qbt |
+| صفحة تسجيل دخول qBittorrent تظهر بلا تنسيق، وملفات CSS/JS/الصور تُرفض بـ401 | تعارض فحص CSRF/Referer مع إعادة كتابة Host header | معالج أصلًا في `services.caddy` (يمرَّر Host كما هو دون تعديل — قائمة النطاقات المسموحة في qBittorrent هي `*` افتراضيًا، فلا حاجة لإعادة الكتابة) |
 | الاستيراد ينسخ بدل hardlink | filesystems مختلفة أو mounts منفصلة | `./scripts/setup.sh` يكشفها؛ وحّد المسار كما في §التخزين |
 | التحميل متوقف كليًا | Gluetun غير صحي | `docker compose logs gluetun` — غالبًا بيانات VPN خاطئة |
 | سرعة بذر ضعيفة | غير قابل للاتصال (not connectable) | فعّل `VPN_PORT_FORWARDING=on` (بمزود يدعمه) |
 | خدمة profile تعطي 502 | الـ profile غير مفعّل | أضفه لـ `COMPOSE_PROFILES` |
+| Sonarr/Radarr استورد ملفًا لكنه لا يظهر في Jellyfin | المراقبة اللحظية تعتمد على inotify ولا تعمل بشكل موثوق على كل أنظمة الملفات (مؤكد أنها لا تعمل على mounts من نوع drvfs في WSL2 تحت `/mnt/*`) | `link-services.sh` يسجّل أيضًا Sonarr/Radarr كإشعارات لـ Jellyfin (Settings → Connect)، فتُحدَّث المكتبة مباشرة عند الاستيراد بغض النظر عن نظام الملفات — هذا هو ما يحل المشكلة فعليًا. لو ما زال الملف غائبًا، شغّل فحص مكتبة يدوي (Dashboard → Scheduled Tasks → افحص مكتبة الوسائط)؛ لو السيزون لسه ما ظهر (قد تكون بيانات المزوّد الوصفية له غير مخزّنة بعد)، أعد الفحص مرة أخرى أو أجبر تحديث بيانات المسلسل الوصفية |
 
 ---
 
@@ -277,6 +309,7 @@ media-stack/
 │   └── services.caddy                  # التوجيه — مصدر الحقيقة الوحيد
 ├── recyclarr/recyclarr.yml             # جودة TRaSH كـ code
 ├── scripts/setup.sh                    # تجهيز وفحوصات
+├── scripts/link-services.sh            # يربط كل التطبيقات ببعضها عبر APIs
 ├── docs/nginx-upstream.conf            # قصاصة nginx جاهزة
 └── config/                             # حالة التشغيل (git-ignored)
 ```
