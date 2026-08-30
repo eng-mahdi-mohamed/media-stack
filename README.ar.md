@@ -29,6 +29,7 @@
 - المكوّنات الاختيارية (Profiles)
 - Tailscale — الوصول الخاص من أي مكان
 - Cloudflare Tunnel — الكشف العام الانتقائي
+- الألعاب — ROMs وألعاب PC (اختياري)
 - قائمة ما بعد التشغيل
 - الأتمتة
 - أوامر التشغيل اليومية
@@ -172,6 +173,10 @@ COMPOSE_PROFILES=music,subs,quality,tailscale
 | `cf-bypass` | FlareSolverr | حل تحديات Cloudflare لبعض الفهارس (يُضاف في Prowlarr → Settings → Indexers) |
 | `tailscale` | Tailscale sidecar | وصول خاص من خارج البيت — أدناه |
 | `tunnel` | cloudflared | كشف عام انتقائي — أدناه |
+| `games` | RomM | مكتبة ألعاب/روم + مشغّل داخل المتصفح — انظر §الألعاب |
+| `pcgames` | Questarr | أتمتة بنمط *arr لألعاب PC — يعيد استخدام Prowlarr وqBittorrent |
+| `gamerequest` | GGRequestz | "Jellyseerr للألعاب" — بوابة طلبات لمكتبة RomM |
+| `romsauto` | ROMarr | **معطّل افتراضيًا** — أتمتة تنزيل الروم، اقرأ التحذير أدناه قبل تفعيله |
 
 ---
 
@@ -209,6 +214,46 @@ COMPOSE_PROFILES=music,subs,quality,tailscale
 
 ---
 
+## الألعاب — ROMs وألعاب PC (اختياري)
+
+نفس نمط الـ profiles الاختيارية أعلاه تمامًا. ثلاثة منها آمنة بقدر بقية المنظومة؛ والرابع مقيّد عمدًا — اقرأ فقرته قبل لمسه.
+
+**التخزين**: مكتبات الألعاب أكبر حجمًا من الروم العادي، وألعاب PC قد تصل 10-100 جيجا للعبة الواحدة. لو فيلسستم `$DATA_ROOT` ما فيه مساحة، اضبط `GAMES_DATA_ROOT` في `.env` على نظام ملفات آخر. تنطبق نفس قاعدة [التخزين](#التخزين--اقرأ-هذا-قبل-أي-شيء-hardlinks) داخليًا: `$GAMES_DATA_ROOT/torrents` و`$GAMES_DATA_ROOT/library` يجب أن يكونا على نفس نظام الملفات.
+
+```
+$GAMES_DATA_ROOT
+├── torrents/                    ← qBittorrent يحمّل هنا (category: games)
+└── library/
+    ├── roms/{platform}/         ← جذر مكتبة RomM (Structure A)
+    └── bios/{platform}/         ← فيرموير اختياري، فقط للمنصات التي تحتاجه
+```
+
+### `games` — RomM
+
+مكتبة + مشغّل داخل المتصفح لمجموعة الروم/الألعاب لديك، والمكافئ المباشر لـ Jellyfin في هذه المنظومة — فحص، إثراء بالميتاداتا، تصفح، وتشغيل مباشر من المتصفح (EmulatorJS مدمج). يشغّل MariaDB خاصة به (`romm-db`)؛ يحتاج `ROMM_DB_ROOT_PASSWORD`/`ROMM_DB_PASSWORD` و`ROMM_AUTH_SECRET_KEY` (أنشئه بـ `openssl rand -hex 32`) في `.env`. مصدر الميتاداتا الافتراضي IGDB (`IGDB_CLIENT_ID`/`IGDB_CLIENT_SECRET`، مجاني عبر [dev.twitch.tv/console](https://dev.twitch.tv/console)) — أما ScreenScraper وRetroAchievements وSteamGridDB وHasheous وLaunchBox فإضافات اختيارية، كلها إعدادات في `.env` وليست خدمات منفصلة. ضع ملفات الروم تحت `$GAMES_DATA_ROOT/library/roms/<platform-slug>/` (يجب أن تطابق أسماء المنصات [قائمة RomM المدعومة](https://docs.romm.app/latest/getting-started/folder-structure/)) ثم شغّل فحصًا من واجهته.
+
+### `pcgames` — Questarr
+
+أتمتة بنمط *arr لألعاب PC: اكتشاف، تتبّع حالة الامتلاك، وأتمتة التنزيل — نفس شكل Sonarr/Radarr لكن للألعاب. لا يجلب أي مدير فهارس أو عميل تحميل خاص به — بعد أول تشغيل، وجّه إعداداته إلى Prowlarr وqBittorrent الموجودين فعلًا في هذه المنظومة (مزامنة Prowlarr تسحب كل فهارسك دفعة واحدة) بدل تكرارهما. يحتاج `IGDB_CLIENT_ID`/`IGDB_CLIENT_SECRET` (مشتركة مع `games` أعلاه) لجلب الميتاداتا.
+
+### `gamerequest` — GGRequestz
+
+"Jellyseerr للألعاب": بوابة طلبات يستخدمها أهلك/أصدقاؤك، بنفس نمط كشف [Cloudflare Tunnel](#cloudflare-tunnel--الكشف-العام-الانتقائي) المستخدم لـ Jellyseerr. يتصل بـ RomM (`LIBRARY_KIND=romm`) ليعرف ما تملكه فعلًا مقابل ما هو طلب جديد حقيقي. أنشئ حسابًا مخصصًا غير إداري في RomM له أولاً (`GGREQUESTZ_ROMM_USERNAME`/`PASSWORD`) بدل استخدام حسابك الشخصي. `GGREQUESTZ_AUTH_METHOD=basic` (الافتراضي) لا يحتاج مزوّد هوية خارجي؛ بدّله لـ `oidc` فقط لو عندك واحد فعلًا.
+
+### `romsauto` — ROMarr — اقرأ هذا قبل التفعيل
+
+> [!WARNING]
+> ROMarr يؤتمت **تنزيل** الروم: يبحث عبر فهارسك في Prowlarr، يسلّم الإصدار الفائز لـ qBittorrent، ويستورد الناتج إلى RomM — نفس شكل Sonarr/Radarr لكن للروم. أمران يجعلانه مختلفًا جوهريًا عن بقية هذه المنظومة:
+>
+> 1. **المخاطرة القانونية**: خلافًا للأفلام/المسلسلات، لا يوجد على تراكرات الروم العامة كمّ مماثل من محتوى مرخّص شرعيًا. أتمتة التنزيل هنا خطوة أكبر موضوعيًا من أتمتة تنزيل عبر Sonarr/Radarr، وأنت المسؤول عمّا يُنزَّل بها في بلدك — نفس إخلاء المسؤولية في مقدمة هذا الملف، أُعيد ذكره لأن المخاطرة هنا مختلفة فعليًا.
+> 2. **نضج المشروع**: [ROMarr](https://github.com/BlizzHacker/romarr) مشروع فتيّ، غير رسمي، ويصونه شخص واحد. توقّع خشونة أكبر من Sonarr/Radarr/Prowlarr.
+>
+> إضافة `romsauto` إلى `COMPOSE_PROFILES` تشغّل الحاوية، لكن **`scripts/link-services.sh` يرفض إضافيًا ربطها** (Prowlarr، qBittorrent، بيانات RomM) إلا إذا كان `ROMARR_ACCEPT_RISK=true` مضبوطًا *أيضًا* في `.env`. كلاهما مطلوب، عن قصد.
+
+لو فعّلتها فعلاً: تحتاج حسابها الخاص في RomM (`ROMARR_LIBRARY_USERNAME`/`PASSWORD`) وتعيد استخدام `PROWLARR_API_KEY` و`QBITTORRENT_USER`/`PASSWORD` تحت category مخصصة `games` (qBittorrent وROMarr يشتركان في mount واحد بنفس المسار الداخلي بالضبط لهذا الغرض — ROMarr يحدد موقع التنزيل المكتمل بنفس المسار الذي يبلغه qBittorrent عنه حرفيًا). خلافًا لحساب GGRequestz في RomM، هذا الحساب يحتاج حتمًا دور **admin** الكامل — RomM لا يملك سوى دورين فقط، `user` و`admin` (تحققتُ من هذا فعليًا عبر `openapi.json` الخاص به، لا يوجد دور وسيط)، ودور `user` لا يملك صلاحيتي `roms.write`/`platforms.write` اللازمتين لكي يستورد ROMarr أي شيء. يستحق رغم ذلك حسابًا منفصلاً عن حسابك الشخصي، للتدقيق والتدوير، حتى لو تساوت الصلاحية فعليًا.
+
+---
+
 ## قائمة ما بعد التشغيل (Post-install Checklist)
 
 تفضّل الأتمتة؟ انتقل مباشرة إلى [الأتمتة](#الأتمتة) — سكريبت `scripts/link-services.sh` ينفّذ كل ما يلي نيابة عنك. غير ذلك، الترتيب مهم — من الأسفل (التحميل) إلى الأعلى (العرض):
@@ -231,16 +276,21 @@ COMPOSE_PROFILES=music,subs,quality,tailscale
 |---|---|---|
 | ثقة عالية | Prowlarr, Sonarr, Radarr, qBittorrent, Jellyfin, Jellyseerr | REST APIs مستقرة وموثّقة بإصدارات — تم التحقق منها فعليًا مع نسخ حقيقية تعمل |
 | بأفضل جهد | Bazarr | الـ API الخاص بإعداداته لا يستجيب فعليًا مع بعض صيغ الطلبات عبر الإصدارات — إن فشلت خطوة، أكملها يدويًا من واجهة ذلك التطبيق؛ الباقي يستمر بالعمل |
+| ثقة عالية (الألعاب) | RomM، GGRequestz (تأسيس حساب المدير فقط) | كلاهما يملك endpoint حقيقي لـ"إنشاء أول مدير طالما لا يوجد أحد بعد" — اكتُشف بقراءة `openapi.json`/الكود المصدري لكل منهما، وتحقّقتُ منه حيًا: يعمل مرة واحدة، ثم يحمي نفسه (400/403) في أي إعادة تشغيل، فيتحقق السكربت من تسجيل الدخول بدلاً من ذلك. كل ما عدا ذلك في هذين التطبيقين (فحص المكتبة، الطلبات) لا يزال يدويًا. |
+| إعداد فقط (بدون ربط API إضافي) | Questarr، ROMarr | تتصل بـ Prowlarr/qBittorrent/RomM عبر متغيرات `.env` تُمرَّر مباشرة لحاوياتها (انظر §الألعاب) — لا يوجد ربط REST هنا لأن واجهات إعدادها، خلافًا لـ Sonarr/Radarr، ليست موثّقة/مستقرة بما يكفي بعد لأتمتتها بثقة. ربط Questarr بـ Prowlarr/qBittorrent خطوة يدوية لمرة واحدة من واجهته الخاصة. |
 
 ما الذي يفعله:
 
-- يستخرج مفاتيح API الخاصة بـ Sonarr/Radarr/Prowlarr مباشرة من `config.xml` (يُنشأ آليًا عند أول تشغيل) ويكتب `SONARR_API_KEY`/`RADARR_API_KEY` في `.env` — والتي يلتقطها Recyclarr تلقائيًا بعدها.
+- يستخرج مفاتيح API الخاصة بـ Sonarr/Radarr/Prowlarr مباشرة من `config.xml` (يُنشأ آليًا عند أول تشغيل) ويكتب `SONARR_API_KEY`/`RADARR_API_KEY`/`PROWLARR_API_KEY` في `.env` — يلتقطها Recyclarr (مفتاحي Sonarr/Radarr) وROMarr (مفتاح Prowlarr، إن كان مفعّلاً) تلقائيًا بعدها.
 - يستبدل كلمة مرور qBittorrent العشوائية المؤقتة (من `docker compose logs qbittorrent`) بـ `QBITTORRENT_USER`/`QBITTORRENT_PASSWORD` من `.env`.
 - Prowlarr: يضيف Sonarr وRadarr كـ Applications، ويضيف أي فهارس تحددها في `PROWLARR_INDEXERS` (مفصولة بفواصل، بالأسماء الحرفية من Settings → Indexers → Add Indexer — فارغة افتراضيًا، لأن هذا القالب لا يفترض أي فهارس تريدها). أي اسم مذكور في `PROWLARR_INDEXERS_FLARESOLVERR` يُوجَّه عبر FlareSolverr تلقائيًا إن كان profile الـ `cf-bypass` مفعّلاً. الفهارس العامة تُبدّل مراياها، فكل فهرس يجرّب كل الروابط المعروفة له حتى ينجح أحدها.
 - Sonarr/Radarr: يضيف qBittorrent كـ download client، ويضبط Root Folders، ويفعّل Hardlinks + Rename. كما يصحّح مسار الحفظ الافتراضي لـ qBittorrent ومسارات كل تصنيف (category) — لأن المسار الافتراضي من المصنع `/downloads` غير موجود في أي من الحاويات، وإلا سيظهر تحذير الصحة `RemotePathMappingCheck` في Sonarr/Radarr. يفعّل أيضًا مُصدِّر البيانات الوصفية "Kodi (XBMC) / Emby" ويطلب تحديثًا شاملاً لمرة واحدة للمكتبة، بحيث يحصل كل عمل على ملف `.nfo` يحمل معرّف Sonarr/Radarr الخاص به — فيعتمد Jellyfin على هذا المعرّف بدل إعادة التخمين بالاسم/السنة، مما يمنع الالتباس بين أعمال تتشارك نفس الاسم (كنسخة قديمة ونسخة أحدث بنفس العنوان).
-- Bazarr: يربطه بـ Sonarr/Radarr ويفعّل أي مزوّدين تحددهم في `BAZARR_SUBTITLE_PROVIDERS` (إن كان profile الـ `subs` مفعّلاً) — مثلاً `subf2m` لا يحتاج حسابًا وتغطيته للعربية قوية. كذلك ينشئ Language Profile من `BAZARR_SUBTITLE_LANGUAGES` (لغات مفصولة بفواصل بترتيب الأولوية — مثلاً `ar,en` يجرب العربية أولاً ثم الإنجليزية كبديل) ويجعله الافتراضي للمسلسلات والأفلام. بما إن Language Profiles في Bazarr ليس لها أي endpoint لإنشاء/تعديل في الـ API (تأكدت عبر `OPTIONS` — فقط `GET` مسموح)، يُكتب مباشرة على `bazarr.db` (نفس الملف الذي يقرأه Bazarr) أثناء إيقاف الحاوية لحظياً. اختياري تماماً (`BAZARR_BACKFILL_EXISTING=true`، معطّل افتراضياً): يربط نفس البروفايل بأي مسلسلات/أفلام أُضيفت *قبل* إنشائه، عبر `POST /api/series`/`/api/movies` الرسمي في Bazarr نفسه (نفس ما يستخدمه زر "mass edit" في واجهته) — بأفضل جهد بالكامل: أي فشل هنا يُسجَّل تحذيراً فقط وباقي السكربت يكمل عمله.
-- Jellyfin: يكمل معالج الإعداد الأولي (`JELLYFIN_ADMIN_USER`/`JELLYFIN_ADMIN_PASSWORD` من `.env`)، وينشئ مكتبتي Movies/TV، ويفعّل المراقبة اللحظية (real-time monitoring) على كلتيهما. كما يسجّل Sonarr/Radarr كإشعارات Jellyfin ("Connect")، بحيث يستدعي كل استيراد واجهة Jellyfin مباشرة بدل الاعتماد فقط على أحداث نظام الملفات — المراقبة اللحظية تعتمد على inotify، وبعض أنظمة الملفات (مثل mounts من نوع drvfs في WSL2 تحت `/mnt/*`) لا تُصدر هذه الأحداث بشكل موثوق، فمسار الإشعارات هذا هو ما يضمن فعليًا ظهور الملفات الجديدة دون فحص يدوي.
+- Bazarr: يربطه بـ Sonarr/Radarr ويفعّل أي مزوّدين تحددهم في `BAZARR_SUBTITLE_PROVIDERS` (إن كان profile الـ `subs` مفعّلاً) — مثلاً `subf2m` لا يحتاج حسابًا وتغطيته للعربية قوية. كذلك ينشئ Language Profile من `BAZARR_SUBTITLE_LANGUAGES` (لغات مفصولة بفواصل بترتيب الأولوية — مثلاً `ar,en` يجرب العربية أولاً ثم الإنجليزية كبديل) ويجعله الافتراضي للمسلسلات والأفلام. بما إن Language Profiles في Bazarr ليس لها أي endpoint لإنشاء/تعديل في الـ API (تأكدت عبر `OPTIONS` — فقط `GET` مسموح)، يُكتب مباشرة على `bazarr.db` (نفس الملف الذي يقرأه Bazarr) أثناء إيقاف الحاوية لحظياً. اختياري تماماً (`BAZARR_BACKFILL_EXISTING=true`، معطّل افتراضياً): يربط نفس البروفايل بأي مسلسلات/أفلام أُضيفت *قبل* إنشائه، عبر `POST /api/series`/`/api/movies` الرسمي في Bazarr نفسه (نفس ما يستخدمه زر "mass edit" في واجهته) — بأفضل جهد بالكامل: أي فشل هنا يُسجَّل تحذيراً فقط وباقي السكربت يكمل عمله. كذلك يربط Bazarr بـ Jellyfin (بإعادة استخدام نفس مفتاح API المُنشأ لإشعارات Sonarr/Radarr ← Jellyfin أدناه) حتى يُحدَّث الميتاداتا فورًا لما Bazarr يجيب ترجمة جديدة، بدل انتظار جدولة فحص Jellyfin الخاصة.
+- Jellyfin: يكمل معالج الإعداد الأولي (`JELLYFIN_ADMIN_USER`/`JELLYFIN_ADMIN_PASSWORD` من `.env`)، وينشئ مكتبتي Movies/TV، ويفعّل المراقبة اللحظية (real-time monitoring) على كلتيهما. كما يسجّل Sonarr/Radarr كإشعارات Jellyfin ("Connect")، بحيث يستدعي كل استيراد واجهة Jellyfin مباشرة بدل الاعتماد فقط على أحداث نظام الملفات — المراقبة اللحظية تعتمد على inotify، وبعض أنظمة الملفات (مثل mounts من نوع drvfs في WSL2 تحت `/mnt/*`) لا تُصدر هذه الأحداث بشكل موثوق، فمسار الإشعارات هذا هو ما يضمن فعليًا ظهور الملفات الجديدة دون فحص يدوي. إعادة التشغيل تعيد تطبيق مفتاح Jellyfin API الحالي دائمًا على هذا الاتصال بدل تخطيه بعد أول إعداد — Sonarr/Radarr يُخفيان قيمة حقل `apiKey` في أي استجابة API، فلا توجد طريقة لقراءة القيمة المخزّنة والتأكد إن كانت قديمة (مثلاً بعد إعادة إنشاء مفتاح Jellyfin)؛ إعادة التطبيق دائمًا لا تُغيّر شيئًا لو كل شيء سليم، وهي الطريقة الوحيدة الفعلية للتعافي غير ذلك.
 - Jellyseerr: يحاول ربطه بـ Jellyfin وSonarr/Radarr، ويفعّل مكتبات Jellyfin المكتشفة للفحص، ويعلّم معالج الإعداد كمكتمل. `JELLYSEERR_AUTO_APPROVE` (`false` افتراضيًا) يتحكم هل طلبات المستخدمين المضافين لاحقًا تحتاج موافقتك اليدوية أو تذهب مباشرة للتحميل — يؤثر فقط على المستخدمين الجدد، لا يغيّر صلاحيات من أُضيف مسبقًا. `JELLYSEERR_AUTO_SEARCH` (`true` افتراضيًا) يتحكم بما يحدث بعد *الموافقة* على الطلب: `true` يبحث ويحمّل فورًا (سلوك Jellyseerr الافتراضي)؛ `false` يضيفه لـ Sonarr/Radarr فقط ويتركه لفحصه المجدول التالي. لاحظ أن هذا يتحكم فقط بـ*توقيت* البحث — Jellyseerr يضيف كل طلب مُوافَق عليه كمُراقَب (monitored) دائمًا، هذا ثابت في كوده ولا يوجد إعداد يغيّره.
+- RomM (إن كان `games` مفعّلاً): ينشئ أول حساب مدير (`ROMM_ADMIN_USER`/`PASSWORD`) عبر endpoint معالج الإعداد الخاص بـ RomM — يعمل مرة واحدة فقط طالما لا يوجد مستخدمون؛ إعادة التشغيل بدلاً من ذلك تتحقق أن هذه البيانات لا تزال تعمل للدخول وتحذّر لو لم تعد مطابقة لما هو مخزَّن فعليًا.
+- GGRequestz (إن كان `gamerequest` مفعّلاً): نفس منطق RomM أعلاه — ينشئ أول حساب مدير له (`GGREQUESTZ_ADMIN_USER`/`EMAIL`/`PASSWORD`) عبر endpoint إعداده الخاص لمرة واحدة، أو يتحقق منه في إعادة التشغيل.
+- الألعاب (إن كان `romsauto` مفعّلاً): يرفض لمس ROMarr إطلاقًا إلا إذا كان `ROMARR_ACCEPT_RISK=true` مضبوطًا أيضًا في `.env` — يطبع تحذيرًا ويتخطاه عن قصد (انظر §الألعاب). عند القبول، يتحقق أن حساب RomM (`ROMARR_LIBRARY_USERNAME`/`PASSWORD`) يعمل للدخول، وينشئ/يصحح مسار حفظ فئة `games` في qBittorrent. `PROWLARR_API_KEY` (المُستخرج أعلاه) و`QBITTORRENT_USER`/`PASSWORD` مُمرَّرة أصلاً لحاوية ROMarr كمتغيرات بيئة مباشرة، وهذه هي الطريقة التي يقرأها بها.
 - قوائم شائعة/رائجة (اختيارية، فارغة افتراضيًا): `RADARR_IMPORT_LIST_TMDB_TYPE` (`popular`/`top`/`upcoming`/`theaters` — فئة TMDB حية وخوارزمية، بدون أي تسجيل) و`SONARR_IMPORT_LIST_IMDB_ID` (ID قائمة IMDb تحدده أنت — لقطة ثابتة منسّقة يدويًا، لأن TMDB ما عندها مكافئ للمسلسلات وIMDb ما عندها فئة "شائع" ديناميكية قابلة للاستيراد بهذي الطريقة) تملأ المكتبة تلقائيًا. `IMPORT_LIST_MONITORED` يتحكم إن كانت العناصر المُضافة تُدرج فقط (افتراضي) أو تُراقب ويُبحث عنها فورًا. **قيد معروف**: مستورد IMDb في Sonarr يعتمد على استخراج HTML من IMDb (لا توجد API عامة لقوائم IMDb) وقد يفشل برسالة `unexpected StatusCode [Accepted]` إن قيّدت/تحدّت IMDb الطلب — هذا خارجي وغير مرتبط بأي قائمة تختارها. إن صار، أعد المحاولة لاحقًا، أو استخدم Trakt Popular List بدلاً منها (يتطلب Trakt API app خاص بك؛ غير مربوط بهذا السكريبت).
 
 املأ قسم `[AUTOMATION]` في `.env` أولاً (بيانات مدير qBittorrent وJellyfin)، ثم:

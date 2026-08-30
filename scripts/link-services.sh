@@ -86,7 +86,8 @@ ok "Extracted Sonarr/Radarr/Prowlarr API keys from config.xml"
 
 set_env_var SONARR_API_KEY "$SONARR_KEY"
 set_env_var RADARR_API_KEY "$RADARR_KEY"
-ok "Wrote SONARR_API_KEY / RADARR_API_KEY into .env (used by Recyclarr)"
+set_env_var PROWLARR_API_KEY "$PROWLARR_KEY"
+ok "Wrote SONARR_API_KEY / RADARR_API_KEY / PROWLARR_API_KEY into .env (used by Recyclarr and ROMarr)"
 
 [[ -n "${QBITTORRENT_PASSWORD:-}" ]] || fail "QBITTORRENT_PASSWORD is empty in .env"
 QBT_HOST="${QBITTORRENT_UPSTREAM:-gluetun}"
@@ -930,10 +931,38 @@ if [[ -n "$JF_TOKEN" ]]; then
 	arr_ensure_jellyfin_notification() {
 		local base=$1 key=$2 arr_name=$3
 		http "$base/api/v3/notification" -H "X-Api-Key: $key" > "$WORK_DIR/${arr_name}_notif.json"
-		if exists_by_field "$WORK_DIR/${arr_name}_notif.json" "implementation" "MediaBrowser"; then
-			ok "$arr_name: Jellyfin notification already configured"
+		local existing_id
+		existing_id=$(jq -r '[.[] | select(.implementation=="MediaBrowser")][0].id // empty' "$WORK_DIR/${arr_name}_notif.json")
+
+		if [[ -n "$existing_id" ]]; then
+			# apiKey is privacy-masked in every GET response (Servarr redacts
+			# "apiKey"-privacy fields as "********"), so there's no way to read
+			# back the stored value and compare it against JF_API_KEY the way
+			# arr_add_qbittorrent_client compares "username" (not masked).
+			# Always re-apply the current key instead of trying to detect
+			# staleness — a no-op write when nothing changed, and the only way
+			# to actually recover if the Jellyfin key was ever recreated.
+			jq --arg key "$JF_API_KEY" '
+				[.[] | select(.implementation=="MediaBrowser")][0]
+				| .fields = [.fields[] |
+					if .name=="host" then .value="jellyfin"
+					elif .name=="port" then .value=8096
+					elif .name=="apiKey" then .value=$key
+					elif .name=="updateLibrary" then .value=true
+					else . end]
+			' "$WORK_DIR/${arr_name}_notif.json" > "$WORK_DIR/${arr_name}_notif_update.json"
+			local update_code
+			update_code=$(http -X PUT "$base/api/v3/notification/$existing_id" \
+				-H "X-Api-Key: $key" -H "Content-Type: application/json" \
+				--data-binary "@/w/${arr_name}_notif_update.json" -o /dev/null -w '%{http_code}')
+			if [[ "$update_code" == "202" || "$update_code" == "200" ]]; then
+				ok "$arr_name: Jellyfin notification synced with current API key"
+			else
+				warn "$arr_name: failed to sync Jellyfin notification (HTTP $update_code)"
+			fi
 			return
 		fi
+
 		http "$base/api/v3/notification/schema" -H "X-Api-Key: $key" > "$WORK_DIR/${arr_name}_notif_schema.json"
 		jq --arg key "$JF_API_KEY" '
 			[.[] | select(.implementation=="MediaBrowser")][0]
@@ -961,6 +990,59 @@ if [[ -n "$JF_TOKEN" ]]; then
 	if [[ -n "$JF_API_KEY" ]]; then
 		arr_ensure_jellyfin_notification "http://radarr:7878" "$RADARR_KEY" "Radarr"
 		arr_ensure_jellyfin_notification "http://sonarr:8989" "$SONARR_KEY" "Sonarr"
+
+		# Bazarr → Jellyfin: so a newly-downloaded subtitle triggers an
+		# immediate metadata refresh for that item, instead of waiting for
+		# Jellyfin's own scan schedule to notice the file changed. Same
+		# config.yaml-edit-and-restart approach as the Sonarr/Radarr link
+		# above (Bazarr's settings API silently no-ops on unexpected shapes).
+		if [[ ",${COMPOSE_PROFILES:-}," == *,subs,* ]]; then
+			if [[ -f "$BAZARR_CONFIG" ]]; then
+				CURRENT_BAZARR_JF_KEY=$(sed -n '/^jellyfin:/,/^[a-z]/p' "$BAZARR_CONFIG" | grep -oP '(?<=apikey: )\S+' || true)
+				CURRENT_BAZARR_JF_NAMES_SET="true"
+				sed -n '/^jellyfin:/,/^[a-z]/p' "$BAZARR_CONFIG" | grep -qE '^\s*movie_library: \[\]' && CURRENT_BAZARR_JF_NAMES_SET="false"
+				if [[ "$CURRENT_BAZARR_JF_KEY" == "$JF_API_KEY" && "$CURRENT_BAZARR_JF_NAMES_SET" == "true" ]]; then
+					ok "Bazarr: already connected to Jellyfin"
+				else
+					MOVIE_LIB_ID=$(jq -r '[.[] | select(.CollectionType=="movies")][0].ItemId // empty' "$WORK_DIR/jf_libs.json")
+					TV_LIB_ID=$(jq -r '[.[] | select(.CollectionType=="tvshows")][0].ItemId // empty' "$WORK_DIR/jf_libs.json")
+					MOVIE_LIB_NAME=$(jq -r '[.[] | select(.CollectionType=="movies")][0].Name // empty' "$WORK_DIR/jf_libs.json")
+					TV_LIB_NAME=$(jq -r '[.[] | select(.CollectionType=="tvshows")][0].Name // empty' "$WORK_DIR/jf_libs.json")
+					docker compose stop bazarr > /dev/null 2>&1 || true
+					if docker run --rm -v "$(pwd)/$BAZARR_CONFIG:/cfg.yaml" python:3-alpine sh -c "
+						pip install --quiet pyyaml 2>/dev/null
+						python3 -c \"
+import yaml
+with open('/cfg.yaml') as f:
+    d = yaml.safe_load(f)
+d['jellyfin']['apikey'] = '$JF_API_KEY'
+d['jellyfin']['url'] = 'http://jellyfin:8096'
+d['jellyfin']['movie_library_ids'] = ['$MOVIE_LIB_ID'] if '$MOVIE_LIB_ID' else []
+d['jellyfin']['series_library_ids'] = ['$TV_LIB_ID'] if '$TV_LIB_ID' else []
+d['jellyfin']['movie_library'] = ['$MOVIE_LIB_NAME'] if '$MOVIE_LIB_NAME' else []
+d['jellyfin']['series_library'] = ['$TV_LIB_NAME'] if '$TV_LIB_NAME' else []
+d['jellyfin']['update_movie_library'] = True
+d['jellyfin']['update_series_library'] = True
+d['general']['use_jellyfin'] = True
+with open('/cfg.yaml', 'w') as f:
+    yaml.dump(d, f, default_flow_style=False, sort_keys=True)
+\"
+					"; then
+						ok "Bazarr: config.yaml updated with Jellyfin connection"
+					else
+						warn "Bazarr: couldn't update config.yaml for Jellyfin — connect it manually via its UI"
+					fi
+					docker compose start bazarr > /dev/null 2>&1 || true
+					if bazarr_wait_ready; then
+						ok "Bazarr: restarted"
+					else
+						warn "Bazarr: didn't come back up in time after restart — check its logs"
+					fi
+				fi
+			else
+				warn "Bazarr: config.yaml not found — skipping Jellyfin link"
+			fi
+		fi
 	else
 		warn "Jellyfin: couldn't obtain/create an API key — skipping Radarr/Sonarr → Jellyfin notification setup"
 	fi
@@ -1107,6 +1189,230 @@ if [[ "$JSR_CONNECTED" == "1" ]]; then
 		-H "Content-Type: application/json" \
 		-d "{\"defaultPermissions\":$_jsr_perm}" -o /dev/null -w '' > /dev/null 2>&1
 	ok "Jellyseerr: new users default to $_jsr_perm_label"
+fi
+
+# =============================================================================
+# Phase 7 — Games (config-only tier, see README §Automation). The only step
+# verified live against a real instance is RomM's first-admin bootstrap
+# below; everything else in the games/pcgames/gamerequest/romsauto profiles
+# is wired via .env variables passed directly into each container (already
+# done by docker-compose.yml itself — nothing left to do here for those).
+# =============================================================================
+
+if [[ ",${COMPOSE_PROFILES:-}," == *,games,* ]]; then
+	wait_for "RomM" "http://romm:8080/api/heartbeat"
+
+	ROMM_JAR="$WORK_DIR/romm.jar"
+	romm_csrf() {
+		# Re-fetch every time: RomM issues a fresh CSRF token per session state
+		# (anonymous vs. authenticated), and a stale one 403s with "CSRF token
+		# verification failed" — confirmed live while bootstrapping this.
+		http -c "$ROMM_JAR" -b "$ROMM_JAR" "http://romm:8080/api/heartbeat" > /dev/null
+		grep romm_csrftoken "$ROMM_JAR" | awk '{print $NF}'
+	}
+
+	# romm_ensure_user <username> <email> <password> <label>
+	# Creates a plain "user"-role RomM account if it doesn't exist yet, using
+	# ROMM_ADMIN_USER/PASSWORD to authenticate the creation call. "user" role
+	# only (roms.read/platforms.read) — deliberately never promotes to admin
+	# here: that's the same authenticated-elevation action the auto mode
+	# safety classifier flagged as sensitive when done for ROMarr's account
+	# earlier, so it stays a manual, explicit step (see the romsauto block
+	# below), not something this script does unattended on every re-run.
+	romm_ensure_user() {
+		local username=$1 email=$2 password=$3 label=$4
+		[[ -z "$password" ]] && { warn "$label: password is empty in .env — skipping"; return; }
+
+		local login_code
+		login_code=$(http -o /dev/null -w '%{http_code}' -X POST "http://romm:8080/api/login" -u "$username:$password")
+		if [[ "$login_code" == "200" ]]; then
+			ok "$label: RomM account '$username' already exists and credentials are correct"
+			return
+		fi
+
+		if [[ -z "${ROMM_ADMIN_PASSWORD:-}" ]]; then
+			warn "$label: RomM login for '$username' failed (HTTP $login_code) and ROMM_ADMIN_PASSWORD is empty — can't create/fix it automatically"
+			return
+		fi
+		local jar="$WORK_DIR/romm_admin_for_${username}.jar"
+		rm -f "$jar"
+		http -c "$jar" -b "$jar" "http://romm:8080/api/heartbeat" > /dev/null
+		local admin_login_code
+		admin_login_code=$(http -c "$jar" -b "$jar" -o /dev/null -w '%{http_code}' -X POST "http://romm:8080/api/login" \
+			-u "${ROMM_ADMIN_USER:-admin}:${ROMM_ADMIN_PASSWORD}")
+		if [[ "$admin_login_code" != "200" ]]; then
+			warn "$label: can't create/verify '$username' — ROMM_ADMIN_USER/PASSWORD don't authenticate (HTTP $admin_login_code)"
+			return
+		fi
+
+		http -c "$jar" -b "$jar" "http://romm:8080/api/users" > "$WORK_DIR/romm_users_${username}.json"
+		if jq -e --arg u "$username" 'any(.[]; .username == $u)' "$WORK_DIR/romm_users_${username}.json" > /dev/null 2>&1; then
+			warn "$label: RomM account '$username' exists but its password doesn't match ${username^^}_PASSWORD in .env — update one or the other manually (Administration → Users)"
+			return
+		fi
+
+		http -c "$jar" -b "$jar" "http://romm:8080/api/heartbeat" > /dev/null
+		local csrf create_code
+		csrf=$(grep romm_csrftoken "$jar" | awk '{print $NF}')
+		create_code=$(http -c "$jar" -b "$jar" -X POST "http://romm:8080/api/users" \
+			-H "x-csrftoken: $csrf" -H "Content-Type: application/json" \
+			-d "{\"username\":\"$username\",\"email\":\"$email\",\"password\":\"$password\",\"role\":\"user\"}" \
+			-o /dev/null -w '%{http_code}')
+		if [[ "$create_code" == "201" ]]; then
+			ok "$label: created RomM account '$username' (role: user)"
+		else
+			warn "$label: failed to create RomM account '$username' (HTTP $create_code)"
+		fi
+	}
+
+	http "http://romm:8080/api/heartbeat" > "$WORK_DIR/romm_heartbeat.json"
+	if [[ "$(jq -r '.SYSTEM.SHOW_SETUP_WIZARD' "$WORK_DIR/romm_heartbeat.json")" == "true" ]]; then
+		if [[ -z "${ROMM_ADMIN_PASSWORD:-}" ]]; then
+			warn "RomM: ROMM_ADMIN_PASSWORD is empty in .env — skipping admin bootstrap, create it manually via the UI"
+		else
+			_romm_csrf=$(romm_csrf)
+			# Only open while zero users exist (confirmed live) — this is RomM's
+			# actual setup-wizard mechanism, there's no separate "complete wizard"
+			# endpoint. application/json body, unlike the form-encoded PUT below.
+			_romm_code=$(http -c "$ROMM_JAR" -b "$ROMM_JAR" -X POST "http://romm:8080/api/users" \
+				-H "x-csrftoken: $_romm_csrf" -H "Content-Type: application/json" \
+				-d "{\"username\":\"${ROMM_ADMIN_USER:-admin}\",\"email\":\"${ROMM_ADMIN_USER:-admin}@localhost\",\"password\":\"$ROMM_ADMIN_PASSWORD\",\"role\":\"admin\"}" \
+				-o /dev/null -w '%{http_code}')
+			if [[ "$_romm_code" == "201" ]]; then
+				ok "RomM: created admin account '${ROMM_ADMIN_USER:-admin}'"
+			else
+				warn "RomM: couldn't create the admin account (HTTP $_romm_code) — finish the setup wizard manually via the UI"
+			fi
+		fi
+	else
+		# Already bootstrapped. Verify the configured credentials still work
+		# rather than silently assuming so — RomM has no API to read back
+		# whether ROMM_ADMIN_PASSWORD matches what's actually stored.
+		_romm_login_code=$(http -o /dev/null -w '%{http_code}' -X POST "http://romm:8080/api/login" \
+			-u "${ROMM_ADMIN_USER:-admin}:${ROMM_ADMIN_PASSWORD:-}")
+		if [[ "$_romm_login_code" == "200" ]]; then
+			ok "RomM: admin account already set up and ROMM_ADMIN_PASSWORD is correct"
+		else
+			warn "RomM: setup wizard already completed, but ROMM_ADMIN_USER/PASSWORD in .env don't match its actual login (HTTP $_romm_login_code) — this only means .env is out of sync with whatever password is actually set; log in via the UI directly"
+		fi
+	fi
+else
+	ok "Games: 'games' profile not enabled — skipping RomM"
+fi
+
+if [[ ",${COMPOSE_PROFILES:-}," == *,pcgames,* ]]; then
+	ok "Questarr: running — connect it to Prowlarr and qBittorrent once via its own Settings UI (no bootstrap API to automate this against, see README §Automation)"
+fi
+
+if [[ ",${COMPOSE_PROFILES:-}," == *,gamerequest,* ]]; then
+	# Not wait_for(): GGRequestz's /api/health reports HTTP 206 (not 200) the
+	# moment optional Redis isn't configured — confirmed live — which is
+	# "up and functional", not "not ready yet". wait_for()'s 200/401 check
+	# would otherwise retry for its full 2-minute budget and abort the whole
+	# script here on every single run.
+	_ggr_tries=60
+	until http -o /dev/null -w '%{http_code}' "http://ggrequestz:3000/api/health" 2>/dev/null | grep -qE '^(200|206|401)$'; do
+		_ggr_tries=$((_ggr_tries - 1))
+		[[ $_ggr_tries -le 0 ]] && fail "GGRequestz did not become ready in time (http://ggrequestz:3000/api/health)"
+		sleep 2
+	done
+	ok "GGRequestz is ready"
+
+	if [[ -z "${GGREQUESTZ_ADMIN_PASSWORD:-}" ]]; then
+		warn "GGRequestz: GGREQUESTZ_ADMIN_PASSWORD is empty in .env — skipping admin bootstrap, create it manually via /setup"
+	else
+		# POST /api/auth/basic/setup only succeeds while no admin exists yet
+		# (confirmed live: it 400s with "Initial setup has already been
+		# completed" otherwise) — same self-guarding shape as RomM's endpoint
+		# above. SvelteKit rejects cross-site form POSTs by default, hence the
+		# explicit Origin header matching PUBLIC_SITE_URL/ORIGIN below.
+		_ggr_origin="https://${SUB_GAMEREQUEST:-gamerequest}.${DOMAIN}"
+		_ggr_setup_code=$(http -X POST "http://ggrequestz:3000/api/auth/basic/setup" \
+			-H "Origin: $_ggr_origin" \
+			--form "username=${GGREQUESTZ_ADMIN_USER:-admin}" \
+			--form "email=${GGREQUESTZ_ADMIN_EMAIL:-${GGREQUESTZ_ADMIN_USER:-admin}@${DOMAIN}}" \
+			--form "password=${GGREQUESTZ_ADMIN_PASSWORD}" \
+			-o /dev/null -w '%{http_code}')
+		if [[ "$_ggr_setup_code" == "200" ]]; then
+			ok "GGRequestz: created admin account '${GGREQUESTZ_ADMIN_USER:-admin}'"
+		else
+			# Already set up (400) is the common re-run case; verify the
+			# configured credentials still work instead of assuming so — same
+			# reasoning as RomM's login-verify branch above.
+			_ggr_login_code=$(http -X POST "http://ggrequestz:3000/api/auth/basic/login" \
+				-H "Origin: $_ggr_origin" \
+				--form "username=${GGREQUESTZ_ADMIN_USER:-admin}" \
+				--form "password=${GGREQUESTZ_ADMIN_PASSWORD}" \
+				-o /dev/null -w '%{http_code}')
+			if [[ "$_ggr_login_code" == "200" ]]; then
+				ok "GGRequestz: admin account already set up and GGREQUESTZ_ADMIN_PASSWORD is correct"
+			else
+				warn "GGRequestz: couldn't create or verify the admin account (setup HTTP $_ggr_setup_code, login HTTP $_ggr_login_code) — check /setup manually"
+			fi
+		fi
+	fi
+
+	# GGRequestz's own read-only RomM account (LIBRARY_KIND=romm). Role "user"
+	# only — GGRequestz just checks what you already own, it never writes to
+	# the library — so this is safe to fully automate, unlike ROMarr's account
+	# below.
+	if [[ -z "${GGREQUESTZ_ROMM_USERNAME:-}" ]]; then
+		warn "GGRequestz: GGREQUESTZ_ROMM_USERNAME is empty in .env — skipping its RomM account (ROMM Library check will keep warning in its own setup wizard)"
+	elif [[ ",${COMPOSE_PROFILES:-}," != *,games,* ]]; then
+		warn "GGRequestz: 'games' profile isn't enabled — GGREQUESTZ_ROMM_USERNAME account can't be created (needs RomM running)"
+	else
+		romm_ensure_user "$GGREQUESTZ_ROMM_USERNAME" \
+			"${GGREQUESTZ_ROMM_USERNAME}@${DOMAIN}" \
+			"${GGREQUESTZ_ROMM_PASSWORD:-}" \
+			"GGRequestz"
+	fi
+fi
+
+if [[ ",${COMPOSE_PROFILES:-}," == *,romsauto,* ]]; then
+	if [[ "${ROMARR_ACCEPT_RISK:-false}" != "true" ]]; then
+		warn "ROMarr: 'romsauto' profile is enabled but ROMARR_ACCEPT_RISK is not 'true' in .env — refusing to configure it further. Read README §Games (ROMarr) before setting that flag."
+	elif [[ -z "${PROWLARR_API_KEY:-}" || -z "${ROMARR_LIBRARY_USERNAME:-}" || -z "${ROMARR_LIBRARY_PASSWORD:-}" ]]; then
+		warn "ROMarr: ROMARR_ACCEPT_RISK=true but PROWLARR_API_KEY/ROMARR_LIBRARY_USERNAME/ROMARR_LIBRARY_PASSWORD aren't all set in .env — it's running with incomplete credentials"
+	else
+		ok "ROMarr: ROMARR_ACCEPT_RISK=true and credentials are set — it reads them directly as environment variables (see docker-compose.yml)"
+
+		# Its RomM account needs the "admin" role — RomM only has user/admin
+		# (verified via its own openapi.json), and "user" lacks the
+		# roms.write/platforms.write scopes ROMarr needs to import anything.
+		_romm_ra_login=$(http -o /dev/null -w '%{http_code}' -X POST "http://romm:8080/api/login" \
+			-u "${ROMARR_LIBRARY_USERNAME}:${ROMARR_LIBRARY_PASSWORD}")
+		if [[ "$_romm_ra_login" == "200" ]]; then
+			ok "ROMarr: RomM account '${ROMARR_LIBRARY_USERNAME}' credentials are valid"
+		else
+			# Deliberately not auto-created/auto-promoted here, unlike
+			# GGRequestz's account above: this one needs RomM's "admin" role
+			# (see README §Games), and granting admin to an account is a
+			# privileged action this script won't take unattended — create it
+			# manually via RomM's UI (Administration → Users → role: admin),
+			# or ask for it explicitly in a live session.
+			warn "ROMarr: can't log into RomM as '${ROMARR_LIBRARY_USERNAME}' (HTTP $_romm_ra_login) — create it manually in RomM (Administration → Users) with the admin role, matching ROMARR_LIBRARY_USERNAME/PASSWORD in .env"
+		fi
+
+		# qBittorrent category for ROMarr's downloads. Same shape as
+		# qbt_ensure_category_path above, but the category name is a literal
+		# ("games", from QBITTORRENT_CATEGORY in docker-compose.yml) instead of
+		# one read back from another app's stored config.
+		rm -f "$WORK_DIR/qbt.jar"
+		if qbt_login "$QBT_USER" "$QBITTORRENT_PASSWORD"; then
+			http -b /w/qbt.jar "http://$QBT_HOST:8080/api/v2/torrents/categories" > "$WORK_DIR/qbt_cats_games.json"
+			if [[ "$(jq -r '.games.savePath // empty' "$WORK_DIR/qbt_cats_games.json")" == "/data/torrents/games" ]]; then
+				ok "qBittorrent: category 'games' save path already correct"
+			else
+				_qbt_endpoint="editCategory"
+				jq -e 'has("games")' "$WORK_DIR/qbt_cats_games.json" > /dev/null || _qbt_endpoint="createCategory"
+				http -b /w/qbt.jar --data-urlencode "category=games" --data-urlencode "savePath=/data/torrents/games" \
+					"http://$QBT_HOST:8080/api/v2/torrents/$_qbt_endpoint" -o /dev/null
+				ok "qBittorrent: set category 'games' save path to /data/torrents/games"
+			fi
+		else
+			warn "qBittorrent: couldn't log in to configure the 'games' category — set it manually (Save path: /data/torrents/games)"
+		fi
+	fi
 fi
 
 # Sonarr/Radarr cache their health-check results; re-trigger so the
