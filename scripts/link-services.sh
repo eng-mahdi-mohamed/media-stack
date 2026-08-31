@@ -1415,6 +1415,67 @@ if [[ ",${COMPOSE_PROFILES:-}," == *,romsauto,* ]]; then
 	fi
 fi
 
+# =============================================================================
+# Phase 8 — ps2-stream (PCSX2 + Selkies). File-based, like Bazarr's phase
+# above: PCSX2 itself has no network API for its own settings (only the
+# broker does, for gameplay operations) — its ini is only read at process
+# launch, so a change here needs a container restart to take effect, same as
+# Bazarr needing a stop/start for its own config.yaml edits.
+# =============================================================================
+
+if [[ ",${COMPOSE_PROFILES:-}," == *,ps2-stream,* ]]; then
+	PCSX2_INI="config/pcsx2/.config/PCSX2/inis/PCSX2.ini"
+	PCSX2_BIOS_DIR="config/pcsx2/.config/PCSX2/bios"
+	# The linuxserver/pcsx2 image's own troubleshooting docs say BIOS files
+	# belong at /config/bios — confirmed live that this is wrong for this
+	# image version: PCSX2 itself creates and reads an empty bios/ folder
+	# nested under its real settings root instead. Self-heal the mistake
+	# their docs point you toward, in case anyone (including past-me) follows
+	# it: move stray .BIN files from the documented-but-wrong path over.
+	if [[ -d config/pcsx2/bios ]] && compgen -G "config/pcsx2/bios/*.BIN" > /dev/null 2>&1; then
+		mkdir -p "$PCSX2_BIOS_DIR"
+		mv config/pcsx2/bios/* "$PCSX2_BIOS_DIR/" 2>/dev/null || true
+		rmdir config/pcsx2/bios 2>/dev/null || true
+		ok "PCSX2: moved BIOS file(s) from the documented-but-wrong config/pcsx2/bios/ to the real path"
+	fi
+
+	if [[ ! -f "$PCSX2_INI" ]]; then
+		warn "PCSX2: $PCSX2_INI doesn't exist yet — start the ps2-stream profile once first, then re-run this script"
+	else
+		_pcsx2_needs_restart=0
+
+		if grep -q "^SetupWizardIncomplete = true" "$PCSX2_INI"; then
+			sed -i "s/^SetupWizardIncomplete = true/SetupWizardIncomplete = false/" "$PCSX2_INI"
+			_pcsx2_needs_restart=1
+			ok "PCSX2: disabled the first-run setup wizard"
+		else
+			ok "PCSX2: setup wizard already disabled"
+		fi
+
+		if grep -q "^BIOS = $" "$PCSX2_INI"; then
+			# Prefer a USA/NTSC dump if one exists (matches the games this
+			# stack is set up to run in English); otherwise take whatever
+			# the collection actually has, since any valid BIOS boots.
+			_pcsx2_bios=$(compgen -G "$PCSX2_BIOS_DIR/*USA*.BIN" | head -1)
+			[[ -z "$_pcsx2_bios" ]] && _pcsx2_bios=$(compgen -G "$PCSX2_BIOS_DIR/*.BIN" | head -1)
+			if [[ -n "$_pcsx2_bios" ]]; then
+				sed -i "s|^BIOS = $|BIOS = $(basename "$_pcsx2_bios")|" "$PCSX2_INI"
+				_pcsx2_needs_restart=1
+				ok "PCSX2: selected BIOS '$(basename "$_pcsx2_bios")'"
+			else
+				warn "PCSX2: no *.BIN file in $PCSX2_BIOS_DIR — place a real PS2 BIOS dump you own there, then re-run this script (see README §Games)"
+			fi
+		else
+			ok "PCSX2: BIOS already selected"
+		fi
+
+		if [[ "$_pcsx2_needs_restart" == "1" ]]; then
+			docker compose restart pcsx2 > /dev/null 2>&1 || true
+			ok "PCSX2: restarted to apply the ini changes"
+		fi
+	fi
+fi
+
 # Sonarr/Radarr cache their health-check results; re-trigger so the
 # RemotePathMappingCheck warning clears immediately instead of on its own schedule.
 http -X POST "http://sonarr:8989/api/v3/command" -H "X-Api-Key: $SONARR_KEY" -H "Content-Type: application/json" -d '{"name":"CheckHealth"}' > /dev/null
