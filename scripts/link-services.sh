@@ -1301,7 +1301,96 @@ else
 fi
 
 if [[ ",${COMPOSE_PROFILES:-}," == *,pcgames,* ]]; then
-	ok "Questarr: running — connect it to Prowlarr and qBittorrent once via its own Settings UI (no bootstrap API to automate this against, see README §Automation)"
+	# Questarr DOES have a bootstrap API (/api/auth/setup, /api/auth/login,
+	# both JWT-based) — confirmed live against its own docs/API.md, contrary
+	# to what this comment used to say. What actually blocks full automation
+	# on a re-run is that the admin account, once created (by this script or
+	# by hand via the UI), can only be verified against QUESTARR_ADMIN_USER/
+	# PASSWORD in .env — there's no way to read back whatever password a
+	# human already set through the UI.
+	_qst_tries=60
+	until http -o /dev/null -w '%{http_code}' "http://questarr:5000/api/auth/status" 2>/dev/null | grep -qE '^200$'; do
+		_qst_tries=$((_qst_tries - 1))
+		[[ $_qst_tries -le 0 ]] && fail "Questarr did not become ready in time (http://questarr:5000/api/auth/status)"
+		sleep 2
+	done
+	ok "Questarr is ready"
+
+	_qst_token=""
+	if [[ "$(http "http://questarr:5000/api/auth/status" | jq -r '.hasUsers')" == "false" ]]; then
+		if [[ -z "${QUESTARR_ADMIN_PASSWORD:-}" ]]; then
+			warn "Questarr: QUESTARR_ADMIN_PASSWORD is empty in .env — skipping admin bootstrap, create it manually via the UI"
+		else
+			_qst_setup=$(http -X POST "http://questarr:5000/api/auth/setup" -H "Content-Type: application/json" \
+				-d "{\"username\":\"${QUESTARR_ADMIN_USER:-admin}\",\"password\":\"$QUESTARR_ADMIN_PASSWORD\",\"igdbClientId\":\"${IGDB_CLIENT_ID:-}\",\"igdbClientSecret\":\"${IGDB_CLIENT_SECRET:-}\"}")
+			_qst_token=$(jq -r '.token // empty' <<<"$_qst_setup")
+			if [[ -n "$_qst_token" ]]; then
+				ok "Questarr: created admin account '${QUESTARR_ADMIN_USER:-admin}'"
+			else
+				warn "Questarr: admin bootstrap failed ($_qst_setup) — create it manually via the UI"
+			fi
+		fi
+	elif [[ -z "${QUESTARR_ADMIN_PASSWORD:-}" ]]; then
+		warn "Questarr: admin account already exists and QUESTARR_ADMIN_PASSWORD is empty in .env — skipping indexer/downloader automation, connect Prowlarr/qBittorrent manually via Settings"
+	else
+		_qst_login=$(http -X POST "http://questarr:5000/api/auth/login" -H "Content-Type: application/json" \
+			-d "{\"username\":\"${QUESTARR_ADMIN_USER:-admin}\",\"password\":\"$QUESTARR_ADMIN_PASSWORD\"}")
+		_qst_token=$(jq -r '.token // empty' <<<"$_qst_login")
+		if [[ -n "$_qst_token" ]]; then
+			ok "Questarr: admin account already set up and QUESTARR_ADMIN_PASSWORD is correct"
+		else
+			warn "Questarr: admin account exists but QUESTARR_ADMIN_USER/PASSWORD in .env don't match its actual login — this only means .env is out of sync with whatever password is actually set; log in via the UI directly to finish connecting Prowlarr/qBittorrent, or update .env to match"
+		fi
+	fi
+
+	if [[ -n "$_qst_token" ]]; then
+		if [[ -z "${PROWLARR_API_KEY:-}" ]]; then
+			warn "Questarr: PROWLARR_API_KEY is empty in .env — skipping indexer sync"
+		else
+			# Deliberately Prowlarr's container IP, not the "prowlarr" service
+			# name — confirmed live (see github.com/Doezer/Questarr/issues/812):
+			# Questarr's Torznab client re-wraps Prowlarr's own download-proxy
+			# URLs when the configured host is a Docker service-name alias
+			# rather than the address it resolves to, breaking every grab with
+			# "Failed to normalize provided link". No stable Questarr release
+			# has the fix yet. Resolved fresh each run so this keeps working
+			# across network recreations, where the IP can change.
+			_qst_prowlarr_ip=$(docker inspect prowlarr --format '{{(index .NetworkSettings.Networks "media").IPAddress}}' 2>/dev/null)
+			if [[ -z "$_qst_prowlarr_ip" ]]; then
+				warn "Questarr: couldn't resolve Prowlarr's container IP — skipping indexer sync"
+			else
+				_qst_sync=$(http -X POST "http://questarr:5000/api/indexers/prowlarr/sync" \
+					-H "Authorization: Bearer $_qst_token" -H "Content-Type: application/json" \
+					-d "{\"url\":\"http://$_qst_prowlarr_ip:9696\",\"apiKey\":\"$PROWLARR_API_KEY\"}")
+				if jq -e '.success == true' <<<"$_qst_sync" > /dev/null 2>&1; then
+					ok "Questarr: synced indexers from Prowlarr"
+				else
+					warn "Questarr: indexer sync from Prowlarr failed ($_qst_sync)"
+				fi
+			fi
+		fi
+
+		http -H "Authorization: Bearer $_qst_token" "http://questarr:5000/api/downloaders" > "$WORK_DIR/qst_downloaders.json"
+		if jq -e 'any(.[]?; .type == "qbittorrent")' "$WORK_DIR/qst_downloaders.json" > /dev/null 2>&1; then
+			ok "Questarr: qBittorrent downloader already configured"
+		else
+			# category isn't accepted by POST (only PATCH) per docs/API.md —
+			# create first, then patch the category onto the new record.
+			http -X POST "http://questarr:5000/api/downloaders" \
+				-H "Authorization: Bearer $_qst_token" -H "Content-Type: application/json" \
+				-d "{\"name\":\"qBittorrent\",\"type\":\"qbittorrent\",\"url\":\"http://$QBT_HOST:8080\",\"username\":\"${QBITTORRENT_USER:-}\",\"password\":\"${QBITTORRENT_PASSWORD:-}\",\"enabled\":true}" \
+				> "$WORK_DIR/qst_downloader_created.json"
+			_qst_dl_id=$(jq -r '.id // empty' "$WORK_DIR/qst_downloader_created.json")
+			if [[ -n "$_qst_dl_id" ]]; then
+				http -X PATCH "http://questarr:5000/api/downloaders/$_qst_dl_id" \
+					-H "Authorization: Bearer $_qst_token" -H "Content-Type: application/json" \
+					-d '{"category":"games"}' -o /dev/null
+				ok "Questarr: added qBittorrent downloader (category: games)"
+			else
+				warn "Questarr: failed to add qBittorrent downloader ($(cat "$WORK_DIR/qst_downloader_created.json"))"
+			fi
+		fi
+	fi
 fi
 
 if [[ ",${COMPOSE_PROFILES:-}," == *,gamerequest,* ]]; then
