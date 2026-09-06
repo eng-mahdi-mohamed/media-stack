@@ -312,8 +312,20 @@ services:
   # Brings NO download client or indexer manager of its own — Prowlarr +
   # qBittorrent (Settings → indexers/downloaders, in-app) are configured to
   # point at the ones already running in this stack.
+  #
+  # Pinned to :dev, not :latest — confirmed live (2026-09) that every
+  # download through Prowlarr fails on :latest (v1.4.2) with "Failed to
+  # normalize provided link" whenever Prowlarr is addressed by its normal
+  # Docker service name instead of its container IP (upstream issue
+  # github.com/Doezer/Questarr/issues/812). The real fix landed on `main`
+  # via PR #822 (2026-07-27) but v1.4.1/v1.4.2 were both tagged off the
+  # v1.4.1 branch rather than from main, so no stable release has it yet.
+  # :dev tracks main and does. Revisit once a stable release ships it —
+  # a moving tag on a self-hosted box is a real tradeoff against a pinned
+  # release, accepted here deliberately to avoid the alternative (a
+  # container-IP workaround that breaks again on every network recreation).
   questarr:
-    image: ghcr.io/doezer/questarr:latest
+    image: ghcr.io/doezer/questarr:dev
     container_name: questarr
     profiles: [pcgames]
     restart: unless-stopped

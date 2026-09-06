@@ -1347,26 +1347,20 @@ if [[ ",${COMPOSE_PROFILES:-}," == *,pcgames,* ]]; then
 		if [[ -z "${PROWLARR_API_KEY:-}" ]]; then
 			warn "Questarr: PROWLARR_API_KEY is empty in .env — skipping indexer sync"
 		else
-			# Deliberately Prowlarr's container IP, not the "prowlarr" service
-			# name — confirmed live (see github.com/Doezer/Questarr/issues/812):
-			# Questarr's Torznab client re-wraps Prowlarr's own download-proxy
-			# URLs when the configured host is a Docker service-name alias
-			# rather than the address it resolves to, breaking every grab with
-			# "Failed to normalize provided link". No stable Questarr release
-			# has the fix yet. Resolved fresh each run so this keeps working
-			# across network recreations, where the IP can change.
-			_qst_prowlarr_ip=$(docker inspect prowlarr --format '{{(index .NetworkSettings.Networks "media").IPAddress}}' 2>/dev/null)
-			if [[ -z "$_qst_prowlarr_ip" ]]; then
-				warn "Questarr: couldn't resolve Prowlarr's container IP — skipping indexer sync"
+			# Plain service name, not a container IP — the questarr:dev image
+			# (see its pin comment in docker-compose.yml) carries the upstream
+			# fix for github.com/Doezer/Questarr/issues/812, so this no longer
+			# needs the IP workaround an earlier version of this script used
+			# (which broke again on every Prowlarr recreation, since its IP
+			# isn't stable). If this ever regresses after an image update,
+			# that's the bug to re-check, not this line.
+			_qst_sync=$(http -X POST "http://questarr:5000/api/indexers/prowlarr/sync" \
+				-H "Authorization: Bearer $_qst_token" -H "Content-Type: application/json" \
+				-d "{\"url\":\"http://prowlarr:9696\",\"apiKey\":\"$PROWLARR_API_KEY\"}")
+			if jq -e '.success == true' <<<"$_qst_sync" > /dev/null 2>&1; then
+				ok "Questarr: synced indexers from Prowlarr"
 			else
-				_qst_sync=$(http -X POST "http://questarr:5000/api/indexers/prowlarr/sync" \
-					-H "Authorization: Bearer $_qst_token" -H "Content-Type: application/json" \
-					-d "{\"url\":\"http://$_qst_prowlarr_ip:9696\",\"apiKey\":\"$PROWLARR_API_KEY\"}")
-				if jq -e '.success == true' <<<"$_qst_sync" > /dev/null 2>&1; then
-					ok "Questarr: synced indexers from Prowlarr"
-				else
-					warn "Questarr: indexer sync from Prowlarr failed ($_qst_sync)"
-				fi
+				warn "Questarr: indexer sync from Prowlarr failed ($_qst_sync)"
 			fi
 		fi
 
