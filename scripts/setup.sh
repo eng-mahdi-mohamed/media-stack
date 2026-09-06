@@ -28,6 +28,7 @@ done
 ok ".env loaded (DOMAIN=$DOMAIN, DATA_ROOT=$DATA_ROOT)"
 
 PUID="${PUID:-1000}"; PGID="${PGID:-1000}"
+GAMES_ROOT="${GAMES_DATA_ROOT:-$DATA_ROOT/games}"
 
 # --- 2. Data tree ---------------------------------------------------------------
 sudo mkdir -p \
@@ -35,6 +36,23 @@ sudo mkdir -p \
   "$DATA_ROOT"/media/{movies,tv,music}
 sudo chown -R "$PUID:$PGID" "$DATA_ROOT"
 ok "Data tree created under $DATA_ROOT"
+
+# --- 2b. Games tree (only if a games profile is enabled) ------------------------
+if [[ ",${COMPOSE_PROFILES:-}," == *,games,* || ",${COMPOSE_PROFILES:-}," == *,pcgames,* || ",${COMPOSE_PROFILES:-}," == *,romsauto,* ]]; then
+  sudo mkdir -p \
+    "$GAMES_ROOT"/torrents \
+    "$GAMES_ROOT"/library/roms \
+    "$GAMES_ROOT"/library/bios
+  sudo chown -R "$PUID:$PGID" "$GAMES_ROOT"
+  ok "Games data tree created under $GAMES_ROOT"
+  if [[ "$(stat -c %d "$GAMES_ROOT/torrents")" != "$(stat -c %d "$GAMES_ROOT/library")" ]]; then
+    warn "$GAMES_ROOT/torrents and $GAMES_ROOT/library are on DIFFERENT filesystems — ROMarr's import will copy instead of move."
+  fi
+  _games_avail_kb=$(df --output=avail "$GAMES_ROOT" | tail -1 | tr -d ' ')
+  if [[ "${_games_avail_kb:-0}" -lt 5242880 ]]; then
+    warn "$GAMES_ROOT has less than 5GB free — a real ROM/PC-game library will fill this fast. See GAMES_DATA_ROOT in .env."
+  fi
+fi
 
 # --- 3. Hardlink check (same filesystem device) --------------------------------
 dev_torrents=$(stat -c %d "$DATA_ROOT/torrents")
@@ -49,6 +67,7 @@ fi
 
 # --- 4. Config dirs -------------------------------------------------------------
 mkdir -p config/{caddy/data,caddy/config,gluetun,qbittorrent,prowlarr,sonarr,radarr,lidarr,bazarr,jellyfin,jellyseerr,tailscale}
+mkdir -p config/romm/{resources,redis-data,assets,config} config/romm-db config/questarr config/ggrequestz config/ggrequestz-db config/romarr
 ok "Config directories ready"
 
 echo

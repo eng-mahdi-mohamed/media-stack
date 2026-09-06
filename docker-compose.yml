@@ -38,6 +38,11 @@ services:
       SUB_BAZARR: ${SUB_BAZARR:-bazarr}
       SUB_JELLYFIN: ${SUB_JELLYFIN:-watch}
       SUB_JELLYSEERR: ${SUB_JELLYSEERR:-requests}
+      SUB_GAMES: ${SUB_GAMES:-games}
+      SUB_PCGAMES: ${SUB_PCGAMES:-pcgames}
+      SUB_GAMEREQUEST: ${SUB_GAMEREQUEST:-gamerequest}
+      SUB_ROMSAUTO: ${SUB_ROMSAUTO:-romsauto}
+      SUB_PCSX2: ${SUB_PCSX2:-pcsx2}
       QBITTORRENT_UPSTREAM: ${QBITTORRENT_UPSTREAM:-gluetun}
     ports:
       - "${CADDY_HTTP_PORT:-80}:80"
@@ -95,6 +100,11 @@ services:
     volumes:
       - ./config/qbittorrent:/config
       - ${DATA_ROOT:-/data}/torrents:/data/torrents
+      # Same absolute internal path as ROMarr's own mount below (see romsauto
+      # profile) — ROMarr locates a finished download by the path qBittorrent
+      # itself reports for it, so both containers must see it at an identical
+      # path, not just the same host directory. Harmless if romsauto is off.
+      - ${GAMES_DATA_ROOT:-${DATA_ROOT:-/data}/games}/torrents:/data/torrents/games
 
   # ---------------------------------------------------------------------------
   # Indexer Manager
@@ -234,4 +244,228 @@ services:
     command: tunnel --no-autoupdate run
     environment:
       TUNNEL_TOKEN: ${TUNNEL_TOKEN}
+    networks: [media]
+
+  # ===========================================================================
+  # GAMES — optional platforms (ROMs + PC games). Same opt-in profile model as
+  # everything else. See README §Games before enabling.
+  # ===========================================================================
+
+  # --- profile: games  (RomM — ROM/game library + browser player) -----------
+  romm-db:
+    image: mariadb:latest
+    container_name: romm-db
+    profiles: [games]
+    restart: unless-stopped
+    environment:
+      MARIADB_ROOT_PASSWORD: ${ROMM_DB_ROOT_PASSWORD:-}
+      MARIADB_DATABASE: romm
+      MARIADB_USER: romm
+      MARIADB_PASSWORD: ${ROMM_DB_PASSWORD:-}
+    volumes:
+      - ./config/romm-db:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      start_period: 30s
+      start_interval: 10s
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks: [media]
+
+  romm:
+    image: rommapp/romm:latest
+    container_name: romm
+    profiles: [games]
+    restart: unless-stopped
+    environment:
+      DB_HOST: romm-db
+      DB_NAME: romm
+      DB_USER: romm
+      DB_PASSWD: ${ROMM_DB_PASSWORD:-}
+      ROMM_AUTH_SECRET_KEY: ${ROMM_AUTH_SECRET_KEY:-}
+      # Only meaningful if the ps2-stream profile is also enabled — RomM's
+      # backend uses this to authenticate its own calls to the PCSX2 broker.
+      STREAMING_BROKER_SECRET: ${STREAMING_BROKER_SECRET:-}
+      # Metadata providers — see README §Games (Metadata Providers)
+      IGDB_CLIENT_ID: ${IGDB_CLIENT_ID:-}
+      IGDB_CLIENT_SECRET: ${IGDB_CLIENT_SECRET:-}
+      SCREENSCRAPER_USER: ${SCREENSCRAPER_USER:-}
+      SCREENSCRAPER_PASSWORD: ${SCREENSCRAPER_PASSWORD:-}
+      RETROACHIEVEMENTS_API_KEY: ${RETROACHIEVEMENTS_API_KEY:-}
+      STEAMGRIDDB_API_KEY: ${STEAMGRIDDB_API_KEY:-}
+      HASHEOUS_API_ENABLED: ${HASHEOUS_API_ENABLED:-true}
+      LAUNCHBOX_API_ENABLED: ${LAUNCHBOX_API_ENABLED:-true}
+      SCAN_WORKERS: "2"
+    volumes:
+      - ./config/romm/resources:/romm/resources     # covers/screenshots fetched from IGDB
+      - ./config/romm/redis-data:/redis-data         # RomM's built-in redis (background tasks)
+      - ${GAMES_DATA_ROOT:-${DATA_ROOT:-/data}/games}/library:/romm/library
+      - ./config/romm/assets:/romm/assets            # saves, save states
+      - ./config/romm/config:/romm/config
+    depends_on:
+      romm-db:
+        condition: service_healthy
+    networks: [media]
+
+  # --- profile: pcgames  (Questarr — *arr-style tracker for PC games) -------
+  # Brings NO download client or indexer manager of its own — Prowlarr +
+  # qBittorrent (Settings → indexers/downloaders, in-app) are configured to
+  # point at the ones already running in this stack.
+  #
+  # Pinned to :dev, not :latest — confirmed live (2026-09) that every
+  # download through Prowlarr fails on :latest (v1.4.2) with "Failed to
+  # normalize provided link" whenever Prowlarr is addressed by its normal
+  # Docker service name instead of its container IP (upstream issue
+  # github.com/Doezer/Questarr/issues/812). The real fix landed on `main`
+  # via PR #822 (2026-07-27) but v1.4.1/v1.4.2 were both tagged off the
+  # v1.4.1 branch rather than from main, so no stable release has it yet.
+  # :dev tracks main and does. Revisit once a stable release ships it —
+  # a moving tag on a self-hosted box is a real tradeoff against a pinned
+  # release, accepted here deliberately to avoid the alternative (a
+  # container-IP workaround that breaks again on every network recreation).
+  questarr:
+    image: ghcr.io/doezer/questarr:dev
+    container_name: questarr
+    profiles: [pcgames]
+    restart: unless-stopped
+    environment:
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      TZ: ${TZ:-Asia/Riyadh}
+      SQLITE_DB_PATH: /app/data/sqlite.db
+      IGDB_CLIENT_ID: ${IGDB_CLIENT_ID:-}
+      IGDB_CLIENT_SECRET: ${IGDB_CLIENT_SECRET:-}
+    volumes:
+      - ./config/questarr:/app/data
+    networks: [media]
+
+  # --- profile: gamerequest  ("Jellyseerr for games" — GGRequestz) ----------
+  ggrequestz-db:
+    image: postgres:16-alpine
+    container_name: ggrequestz-db
+    profiles: [gamerequest]
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ggrequestz
+      POSTGRES_USER: ggrequestz
+      POSTGRES_PASSWORD: ${GGREQUESTZ_DB_PASSWORD:-}
+    volumes:
+      - ./config/ggrequestz-db:/var/lib/postgresql/data
+    networks: [media]
+
+  ggrequestz:
+    image: ghcr.io/xtreemmak/ggrequestz:latest
+    container_name: ggrequestz
+    profiles: [gamerequest]
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Asia/Riyadh}
+      PUBLIC_SITE_URL: https://${SUB_GAMEREQUEST:-gamerequest}.${DOMAIN}
+      ORIGIN: https://${SUB_GAMEREQUEST:-gamerequest}.${DOMAIN}
+      POSTGRES_HOST: ggrequestz-db
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: ggrequestz
+      POSTGRES_USER: ggrequestz
+      POSTGRES_PASSWORD: ${GGREQUESTZ_DB_PASSWORD:-}
+      AUTH_METHOD: ${GGREQUESTZ_AUTH_METHOD:-basic}
+      SESSION_SECRET: ${GGREQUESTZ_SESSION_SECRET:-}
+      IGDB_CLIENT_ID: ${IGDB_CLIENT_ID:-}
+      IGDB_CLIENT_SECRET: ${IGDB_CLIENT_SECRET:-}
+      LIBRARY_KIND: romm
+      ROMM_SERVER_URL: http://romm:8080
+      ROMM_SERVER_URL_PUBLIC: https://${SUB_GAMES:-games}.${DOMAIN}
+      ROMM_USERNAME: ${GGREQUESTZ_ROMM_USERNAME:-}
+      ROMM_PASSWORD: ${GGREQUESTZ_ROMM_PASSWORD:-}
+      AUTO_MIGRATE: "true"
+      # Request pipeline: only fires on an APPROVED request (GGRequestz 1.5+),
+      # not on submission — enable request.auto_approve, or approve manually,
+      # in GGRequestz's own settings. Harmless if romsauto is disabled (the
+      # call just fails, same as any other unreachable webhook).
+      REQUEST_WEBHOOK_URL: http://romarr:6868/api/v1/webhook/ggrequestz?apikey=${ROMARR_API_KEY:-}
+    volumes:
+      - ./config/ggrequestz:/app/data
+    depends_on: [ggrequestz-db]
+    networks: [media]
+
+  # --- profile: romsauto  (ROMarr) — DISABLED BY DEFAULT, see README §Games --
+  # Automates ROM acquisition: Prowlarr search -> qBittorrent -> RomM import.
+  # Small/young project (unofficial, single maintainer) AND meaningfully
+  # higher legal exposure than the movies/TV *arr stack. Enabling the
+  # `romsauto` profile alone does NOT wire this up — scripts/link-services.sh
+  # additionally refuses to configure it unless ROMARR_ACCEPT_RISK=true is
+  # set in .env. Read README §Games (ROMarr) before touching either.
+  romarr:
+    image: ghcr.io/blizzhacker/romarr:latest
+    container_name: romarr
+    profiles: [romsauto]
+    restart: unless-stopped
+    environment:
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      TZ: ${TZ:-Asia/Riyadh}
+      PROWLARR_URL: http://prowlarr:9696
+      PROWLARR_API_KEY: ${PROWLARR_API_KEY:-}
+      LIBRARY_KIND: romm
+      LIBRARY_URL: http://romm:8080
+      LIBRARY_USERNAME: ${ROMARR_LIBRARY_USERNAME:-}
+      LIBRARY_PASSWORD: ${ROMARR_LIBRARY_PASSWORD:-}
+      LIBRARY_PATH: /roms
+      QBITTORRENT_URL: http://${QBITTORRENT_UPSTREAM:-gluetun}:8080
+      QBITTORRENT_USER: ${QBITTORRENT_USER:-admin}
+      QBITTORRENT_PASS: ${QBITTORRENT_PASSWORD:-}
+      QBITTORRENT_CATEGORY: games
+      ROMARR_PASSWORD: ${ROMARR_PASSWORD:-}
+      # Pin this rather than leaving it to ROMarr's own auto-generate-on-first-
+      # run default, so GGRequestz's REQUEST_WEBHOOK_URL (which embeds it)
+      # stays correct across recreations. Empty = auto-generated, read it back
+      # from /config/romarr.json's "_api_key" field and set it here once.
+      ROMARR_API_KEY: ${ROMARR_API_KEY:-}
+      GGREQUESTZ_URL: https://${SUB_GAMEREQUEST:-gamerequest}.${DOMAIN}
+    volumes:
+      - ./config/romarr:/config
+      - ${GAMES_DATA_ROOT:-${DATA_ROOT:-/data}/games}/library/roms:/roms
+      # Must be the exact same internal path as qBittorrent's own mount above
+      # (not /downloads) — see the comment on that line for why.
+      - ${GAMES_DATA_ROOT:-${DATA_ROOT:-/data}/games}/torrents:/data/torrents/games
+    networks: [media]
+
+  # --- profile: ps2-stream  (PCSX2 + Selkies — real server-side PS2 emulation)
+  # RomM's built-in EmulatorJS has no PS2 core (browser WASM can't run PS2 at
+  # useful speed) — this runs actual PCSX2 on the host GPU instead and streams
+  # the picture to the browser via Selkies (WebRTC). Needs a real PS2 BIOS
+  # dump you own, placed at ./config/pcsx2/bios/ — not provided by this repo.
+  #
+  # SECURITY: STREAM_GATE=off (the only mode RomM's release supports today —
+  # it can't send the auth token the "on" mode requires yet) means anyone who
+  # reaches this container's web UI gets a full interactive desktop with your
+  # ROM library browsable, no login. Caddy already keeps this off the public
+  # internet by default (no port published, no Cloudflare Tunnel hostname for
+  # it) — keep it that way. Never add a Tunnel public hostname for SUB_PCSX2.
+  pcsx2:
+    image: lscr.io/linuxserver/pcsx2:latest
+    container_name: pcsx2
+    profiles: [ps2-stream]
+    restart: unless-stopped
+    environment:
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      TZ: ${TZ:-Asia/Riyadh}
+      DOCKER_MODS: ghcr.io/loneangelfayt/pcsx2-romm-integration-mod:latest
+      BROKER_SECRET: ${STREAMING_BROKER_SECRET:-}
+      ROM_ROOT: /romm/library
+      STREAM_GATE: "off"
+    shm_size: "1gb"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    volumes:
+      - ./config/pcsx2:/config
+      # Same host directory RomM's own library mount uses, read-only here —
+      # the broker only ever reads ROMs, RomM/ROMarr own writing to it.
+      - ${GAMES_DATA_ROOT:-${DATA_ROOT:-/data}/games}/library:/romm/library:ro
     networks: [media]

@@ -68,6 +68,38 @@
 		reverse_proxy jellyseerr:5055
 	}
 
+	# --- Games (optional profiles: games, pcgames, gamerequest, romsauto) -----
+	@games host {$SUB_GAMES}.{$DOMAIN}
+	handle @games {
+		reverse_proxy romm:8080
+	}
+
+	@pcgames host {$SUB_PCGAMES}.{$DOMAIN}
+	handle @pcgames {
+		reverse_proxy questarr:5000
+	}
+
+	@gamerequest host {$SUB_GAMEREQUEST}.{$DOMAIN}
+	handle @gamerequest {
+		reverse_proxy ggrequestz:3000
+	}
+
+	# romsauto (ROMarr) is disabled by default — see README §Games. Routed
+	# here regardless (harmless 502 until the profile is actually enabled),
+	# same as every other optional profile above.
+	@romsauto host {$SUB_ROMSAUTO}.{$DOMAIN}
+	handle @romsauto {
+		reverse_proxy romarr:6868
+	}
+
+	# ps2-stream (PCSX2 + Selkies) — SECURITY: never add a Cloudflare Tunnel
+	# public hostname for this one (see docker-compose.yml). Private/Tailscale
+	# access only, same as every admin panel in this stack.
+	@pcsx2 host {$SUB_PCSX2}.{$DOMAIN}
+	handle @pcsx2 {
+		reverse_proxy pcsx2:3000
+	}
+
 	# --- Fallback: unknown subdomain ------------------------------------------
 	handle {
 		respond "Unknown service" 404
